@@ -5,14 +5,17 @@ Derecha: lienzo punteado con la vista previa, que se actualiza sola mientras esc
 Abajo: barra fija con el saldo y los botones Copiar / WhatsApp / Generar."""
 import math
 import tempfile
+import threading
+import time
+import traceback
 from pathlib import Path
 
-from PySide6.QtCore import (QAbstractAnimation, QDate, QEasingCurve, QEvent, QPoint, QPointF, QRectF, QSize, Qt, QTimer,
-                            QVariantAnimation, Signal)
+from PySide6.QtCore import (QAbstractAnimation, QDate, QEasingCurve, QEvent, QObject, QPoint, QPointF, QRect, QRectF,
+                            QSize, Qt, QTimer, QVariantAnimation, Signal, Slot)
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 from qfluentwidgets import (Action, CaptionLabel, FlowLayout, FluentIcon as FIF, RoundMenu,
-                            IndeterminateProgressRing, LineEdit, PrimaryPushButton, PushButton, Slider,
+                            LineEdit, PrimaryPushButton, PushButton, Slider,
                             SegmentedWidget, SmoothScrollArea, StrongBodyLabel,
                             TitleLabel, ToolTipFilter, TransparentPushButton, TransparentToolButton,
                             isDarkTheme)
@@ -22,7 +25,8 @@ import motor
 from lista import MAX_SERVICIOS
 import registro
 from estilo import Atajo, Cifra, Pildora
-from ui_comun import (CTRL, NOMBRES_PAQUETE, Bloque, CampoFecha, Monto, Pasos, Rejilla, TarjetaPaquete, Trabajo, ZonaCaptura,
+from ui_comun import (CTRL, NOMBRES_PAQUETE, Anillo, Bloque, CampoFecha, Monto, Pasos, Rejilla, TarjetaPaquete, Trabajo,
+                      ZonaCaptura,
                       servicio_legible,
                       abrir, abrir_carpeta_si_toca, abrir_whatsapp, aviso, copiar_imagen, digitos_telefono, faltan, fecha_larga,
                       formatear_telefono, q)
@@ -31,6 +35,11 @@ ANCHO_COMPACTO = 900     # por debajo: se ve el formulario o la vista previa (bo
 ANCHO_BARRA_CORTA = 780  # por debajo: la barra inferior se simplifica
 MARGEN_LIENZO = 22       # espacio alrededor del comprobante para su sombra
 LADO_MAX = 5262          # 1,5 × la hoja: con zoom (y en Retina) la vista se dibuja más grande y no se pixelea
+LADO_RAPIDO = 1600       # mientras se escribe, la vista se dibuja como mucho de este lado (× la escala de la
+                         # pantalla); la nítida, al dejar de escribir
+ESPERA_VISTA_MS = 120    # escribiendo: la vista se pide este tiempo después de la última tecla…
+TOPE_VISTA_MS = 350      # …pero nunca pasa más que esto sin una vista nueva
+NITIDA_MS = 450          # sin teclas por este tiempo = ya no se está escribiendo
 ZOOM_MIN, ZOOM_MAX = 1.0, 4.0   # zoom de la vista previa: 1 = ajustada al panel
 
 
@@ -216,10 +225,12 @@ class _Lienzo(QWidget):
     Cada vista nueva reemplaza a la anterior al instante, sin mezclarlas (un fundido cruzado dejaba ver
     los textos viejos debajo de los nuevos: «efecto fantasma»); solo la primera entra subiendo suavemente."""
 
+    MOLDE = 40                 # lado de las esquinas del molde de la sombra (cubre sus curvas y su corrimiento)
+
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.pm = None         # la imagen ya escalada al tamaño en pantalla (nítida)
-        self.fuente = None     # la imagen original: se usa mientras el zoom está animándose
+        self.pm = None         # la imagen (QImage) ya escalada al tamaño en pantalla (nítida)
+        self.fuente = None     # la imagen original (QImage): se usa mientras el zoom está animándose
         self.escalando = False
         self._entrada = 1.0    # 0 → 1: la primera imagen sube y aparece
 
@@ -258,15 +269,44 @@ class _Lienzo(QWidget):
             pm.fill(Qt.transparent)
             q = QPainter(pm)
             q.setRenderHint(QPainter.Antialiasing)
-            self._pintar_sombra(q)
+            self._pintar_sombra(q, self.width(), self.height())
             q.end()
             self._sombra_pm, self._sombra_clave = pm, clave
         return self._sombra_pm
 
-    def _pintar_sombra(self, q):
+    def _sombra_estirada(self, p):
+        """La sombra durante el zoom animado (el tamaño cambia en cada cuadro): un molde chico, hecho una vez por
+        tema y pantalla, estirado por partes (esquinas tal cual, bordes y centro estirados), en vez de pintar
+        sus 8 capas redondeadas en cada cuadro. Los bordes de la sombra son parejos: queda igual."""
+        dpr = self.devicePixelRatioF()
+        c = self.MOLDE
+        lado = 2 * c + 8
+        clave = (dpr, isDarkTheme())
+        if getattr(self, "_molde_clave", None) != clave:
+            pm = QPixmap(round(lado * dpr), round(lado * dpr))
+            pm.setDevicePixelRatio(dpr)
+            pm.fill(Qt.transparent)
+            q = QPainter(pm)
+            q.setRenderHint(QPainter.Antialiasing)
+            self._pintar_sombra(q, lado, lado)
+            q.end()
+            self._molde, self._molde_clave = pm, clave
+        w, h = self.width(), self.height()
+        if w < 2 * c or h < 2 * c:
+            self._pintar_sombra(p, w, h)
+            return
+        k = dpr                     # el molde está en píxeles reales
+        xs, ws = (0, c, w - c), (c, w - 2 * c, c)            # destino: columnas y filas
+        ys, hs = (0, c, h - c), (c, h - 2 * c, c)
+        sx, sw = (0, c, lado - c), (c, lado - 2 * c, c)      # origen (molde, px lógicos)
+        for x, ancho, ox, oancho in zip(xs, ws, sx, sw):
+            for y, alto, oy, oalto in zip(ys, hs, sx, sw):
+                p.drawPixmap(QRectF(x, y, ancho, alto), self._molde, QRectF(ox * k, oy * k, oancho * k, oalto * k))
+
+    def _pintar_sombra(self, q, ancho, alto):
         q.setPen(Qt.NoPen)
         m = MARGEN_LIENZO
-        r = QRectF(m, m, self.width() - 2 * m, self.height() - 2 * m)
+        r = QRectF(m, m, ancho - 2 * m, alto - 2 * m)
         oscuro = isDarkTheme()
         for i in range(8):                       # capas cada vez más anchas y tenues
             a = 22 - i * 2.6 if oscuro else 12 - i * 1.4
@@ -286,15 +326,15 @@ class _Lienzo(QWidget):
         if self._entrada < 1:
             p.setOpacity(self._entrada)
             p.translate(0, 14 * (1 - self._entrada))
-        if self.escalando:   # zoom animándose: el tamaño cambia en cada cuadro, no vale guardarla
-            self._pintar_sombra(p)
+        if self.escalando:   # zoom animándose: el tamaño cambia en cada cuadro (sombra estirada del molde)
+            self._sombra_estirada(p)
         else:
             p.drawPixmap(0, 0, self._sombra())
         if self.escalando and self.fuente is not None and not self.fuente.isNull():
             p.setRenderHint(QPainter.SmoothPixmapTransform)   # zoom animándose: la original, al vuelo
-            p.drawPixmap(r, self.fuente, QRectF(self.fuente.rect()))
+            p.drawImage(r, self.fuente, QRectF(self.fuente.rect()))
         else:
-            p.drawPixmap(r.topLeft(), self.pm)
+            p.drawImage(r.topLeft(), self.pm)
         p.setPen(QPen(estilo.c("borde"), 1))
         p.setBrush(Qt.NoBrush)
         p.drawRect(r.adjusted(0.5, 0.5, -0.5, -0.5))
@@ -314,9 +354,16 @@ class _PildoraVivo(QWidget):
         self._ani = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=1600, loopCount=-1)
         self._ani.setEasingCurve(QEasingCurve.OutCubic)
         self._ani.valueChanged.connect(self._latir)
-        self._medir()
-        if encendido:
+        self._medir()   # (late solo mientras se ve: ver showEvent)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if self._on:
             self._ani.start()
+
+    def hideEvent(self, e):
+        super().hideEvent(e)
+        self._ani.stop()
 
     def _texto(self):
         return "En vivo" if self._on else "En vivo: no"
@@ -341,7 +388,7 @@ class _PildoraVivo(QWidget):
             return
         self._on = si
         self._medir()
-        if si:
+        if si and self.isVisible():
             self._ani.start()
         else:
             self._ani.stop()
@@ -408,6 +455,7 @@ class _Velo(QWidget):
         self._opac = 0.0
         self._t = 0.0
         self._confeti = []
+        self._capas = {}           # partes quietas ya pintadas (ver _capa)
         self._reloj = QVariantAnimation(self)
         self._reloj.setStartValue(0.0)
         self._reloj.setEndValue(1.0)
@@ -416,7 +464,15 @@ class _Velo(QWidget):
 
     def _tic(self, v):
         self._t = v
-        self.update()
+        if self.modo == "cargando" and self._opac >= 1.0:
+            self.update(self._zona_claqueta())   # lo demás está quieto: solo se repinta la claqueta
+        else:
+            self.update()
+
+    def _zona_claqueta(self):
+        """Donde se mueve la claqueta (brazo abierto, rayitas y el recibo que sale), con margen."""
+        c = QPointF(self.width() / 2, self.height() / 2 - 26)
+        return QRect(int(c.x()) - 66, int(c.y()) - 82, 156, 172)
 
     def _poner_opac(self, v):
         self._opac = max(0.0, min(1.0, v))
@@ -471,33 +527,73 @@ class _Velo(QWidget):
         estilo.animar(self, "_ani_op", self._opac, 0.0, 380, self._poner_opac, QEasingCurve.InOutQuad, fin)
 
     # ---------- dibujo ----------
+    def _capa(self, cual):
+        """Las partes quietas ya pintadas (una vez por tamaño, pantalla, tema, modo y textos): «fondo» (velo y
+        halo) y «texto» (título y subtítulo). Sin fundido de por medio, cada cuadro solo pinta la animación."""
+        dpr = self.devicePixelRatioF()
+        clave = (self.size(), dpr, isDarkTheme(), self.modo, self.font().key(),
+                 (self.titulo, self.sub) if cual == "texto" else None)
+        capas = self._capas
+        if cual not in capas or capas[cual][0] != clave:
+            pm = QPixmap(math.ceil(self.width() * dpr), math.ceil(self.height() * dpr))
+            pm.setDevicePixelRatio(dpr)
+            pm.fill(Qt.transparent)
+            q = QPainter(pm)
+            q.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
+            q.setClipPath(self._forma())
+            centro = QPointF(self.width() / 2, self.height() / 2 - 26)
+            if cual == "fondo":
+                self._pintar_fondo(q, centro, 1.0)
+            else:
+                self._pintar_textos(q, centro)
+            q.end()
+            capas[cual] = (clave, pm)
+        return capas[cual][1]
+
+    def _forma(self):
+        forma = QPainterPath()   # las mismas esquinas suaves de la tarjeta del panel
+        forma.addRoundedRect(QRectF(self.rect()), _PanelVista.RADIO, _PanelVista.RADIO)
+        return forma
+
+    def _pintar_fondo(self, p, centro, opac):
+        base = estilo.c("panel")
+        velo = QColor(base)
+        velo.setAlpha(int((150 if self.modo == "cargando" else 110) * opac))
+        p.fillRect(self.rect(), velo)
+        # halo: el centro queda limpio para la animación y el texto, y se funde hacia los bordes (sin caja)
+        halo = QRadialGradient(QPointF(centro.x(), centro.y() + 40), 250)
+        for pos, a in ((0.0, 250), (0.55, 225), (0.8, 110), (1.0, 0)):
+            col = QColor(base)
+            col.setAlpha(int(a * opac))
+            halo.setColorAt(pos, col)
+        p.setPen(Qt.NoPen)
+        p.setBrush(halo)
+        p.drawEllipse(QPointF(centro.x(), centro.y() + 40), 250, 250)
+
     def paintEvent(self, e):
         if self._opac <= 0:
             return
         p = QPainter(self)
         p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
-        base = estilo.c("panel")
-        velo = QColor(base)
-        velo.setAlpha(int((150 if self.modo == "cargando" else 110) * self._opac))
-        forma = QPainterPath()   # las mismas esquinas suaves de la tarjeta del panel
-        forma.addRoundedRect(QRectF(self.rect()), _PanelVista.RADIO, _PanelVista.RADIO)
-        p.setClipPath(forma)
-        p.fillRect(self.rect(), velo)
         centro = QPointF(self.width() / 2, self.height() / 2 - 26)
-        # halo: el centro queda limpio para la animación y el texto, y se funde hacia los bordes (sin caja)
-        halo = QRadialGradient(QPointF(centro.x(), centro.y() + 40), 250)
-        for pos, a in ((0.0, 250), (0.55, 225), (0.8, 110), (1.0, 0)):
-            col = QColor(base)
-            col.setAlpha(int(a * self._opac))
-            halo.setColorAt(pos, col)
-        p.setPen(Qt.NoPen)
-        p.setBrush(halo)
-        p.drawEllipse(QPointF(centro.x(), centro.y() + 40), 250, 250)
+        quieto = self._opac >= 1.0          # sin fundido: velo, halo y textos salen ya pintados
+        if quieto:
+            p.drawPixmap(0, 0, self._capa("fondo"))
+        p.setClipPath(self._forma())
+        if not quieto:
+            self._pintar_fondo(p, centro, self._opac)
         p.setOpacity(self._opac)
         if self.modo == "cargando":
             self._claqueta(p, centro, self._t)
         else:
             self._listo(p, centro, self._t)
+        if quieto:
+            p.drawPixmap(0, 0, self._capa("texto"))
+        else:
+            self._pintar_textos(p, centro)
+        p.end()
+
+    def _pintar_textos(self, p, centro):
         f = QFont(self.font())
         f.setPixelSize(17)
         f.setWeight(QFont.DemiBold)
@@ -511,7 +607,6 @@ class _Velo(QWidget):
             p.setFont(f)
             p.setPen(estilo.c("texto2"))
             p.drawText(QRectF(0, y + 26, self.width(), 20), Qt.AlignCenter, self.sub)
-        p.end()
 
     def _claqueta(self, p, c, t):
         """Claqueta de línea: el brazo con franjas rojas baja de golpe, rebota apenas y vuelve a abrir;
@@ -660,6 +755,73 @@ class _Velo(QWidget):
                 p.restore()
 
 
+class _HiloVista(QObject):
+    """La vista en vivo se dibuja en UN hilo que dura todo el programa (antes: un hilo nuevo por cada vista).
+    Si llega un pedido mientras dibuja, al terminar sigue con el más reciente (los viejos se descartan).
+    Avisa con señales que la ventana recibe en su propio hilo. Hilo «daemon»: nunca impide cerrar el programa."""
+    lista = Signal(int, QImage)
+    fallo = Signal(int, str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._cond = threading.Condition()
+        self._pedido = None
+        self._ocupado = False
+        self._fin = False
+        self._hilo = None
+
+    def pedir(self, n, datos, cfg, lado):
+        with self._cond:
+            self._pedido = (n, datos, cfg, lado)
+            self._ocupado = True
+            if self._hilo is None:
+                self._hilo = threading.Thread(target=self._bucle, name="vista-en-vivo", daemon=True)
+                self._hilo.start()
+            self._cond.notify()
+
+    def isRunning(self):
+        """(como QThread.isRunning) True mientras hay una vista pedida o dibujándose."""
+        with self._cond:
+            return self._ocupado
+
+    def parar(self, espera=3.0):
+        """Al cerrar la ventana: termina el hilo (espera a la vista que se esté dibujando)."""
+        with self._cond:
+            self._fin = True
+            self._pedido = None
+            self._cond.notify_all()
+        if self._hilo is not None and self._hilo is not threading.current_thread():
+            self._hilo.join(espera)
+
+    def _bucle(self):
+        while True:
+            with self._cond:
+                while self._pedido is None and not self._fin:
+                    self._cond.wait()
+                if self._fin:
+                    self._ocupado = False
+                    return
+                n, datos, cfg, lado = self._pedido
+                self._pedido = None
+            try:
+                img, error = motor.generar_vista(datos, cfg, lado), None
+            except Exception as e:  # se muestra en la ventana
+                traceback.print_exc()
+                img, error = None, str(e) or e.__class__.__name__
+            with self._cond:
+                if self._fin:
+                    self._ocupado = False
+                    return
+                self._ocupado = self._pedido is not None
+            try:
+                if error is None:
+                    self.lista.emit(n, img)
+                else:
+                    self.fallo.emit(n, error)
+            except RuntimeError:     # la ventana ya no existe
+                return
+
+
 class _Barra(QFrame):
     """Barra fija inferior: superficie con línea arriba."""
 
@@ -683,12 +845,19 @@ class NuevoInterface(QWidget):
         self.cliente_id = None      # para corregir sin duplicar si se vuelve a generar
         self.sin_generar = False    # hubo cambios después de generar
         self.trabajo = None
-        self.vista_trabajo = None   # el último hilo de vista lanzado
-        self.vista_ocupada = False  # hay una vista en camino (hasta que llega listo/fallo)
+        self._motor_vista = _HiloVista(self)       # un solo hilo dibuja todas las vistas en vivo
+        self._motor_vista.lista.connect(self._llego_vista, Qt.QueuedConnection)
+        self._motor_vista.fallo.connect(self._fallo_vista, Qt.QueuedConnection)
+        self.vista_trabajo = self._motor_vista     # (isRunning(): hay una vista en camino)
+        self.vista_ocupada = False  # hay una vista en camino (hasta que llega lista/fallo)
         self.vista_pendiente = False
-        self._hilos_vista = set()   # hilos vivos: se sueltan recién cuando terminan del todo
         self.vista_ruta = None
+        self.vista_imagen = None
+        self._imagen_llegada = None
         self.n_vista = 0
+        self._ultimo_cambio = 0.0   # time.monotonic() del último cambio (hace poco = se está escribiendo)
+        self._pantalla_lista = None  # (comprobante, (w, h), versión de ese tamaño) preparada en el hilo al generar
+        self._mitad_ultimo = None    # (ruta, mitad para copiar) del último comprobante generado
         self.zoom = 1.0             # zoom de la vista previa (1 = ajustada al panel); el que se ve ahora
         self._zoom_meta = 1.0       # a dónde va (la rueda anima de self.zoom hacia aquí)
         self._zoom_ancla = QPointF()
@@ -855,7 +1024,7 @@ class NuevoInterface(QWidget):
         cabv.addWidget(self.titulo_vista)
         self.en_vivo = _PildoraVivo(True)   # la vista en vivo está siempre encendida
         cabv.addWidget(self.en_vivo)
-        self.ring = IndeterminateProgressRing()
+        self.ring = Anillo()
         self.ring.setFixedSize(18, 18)
         self.ring.setStrokeWidth(3)
         self.ring.hide()
@@ -954,17 +1123,22 @@ class NuevoInterface(QWidget):
         raiz.addWidget(barra)
 
         # ================= Señales =================
-        # Vista en vivo: cada tecla pide la vista de inmediato (el temporizador en 0 solo junta los cambios
-        # que llegan a la vez, p. ej. al pegar o limpiar). Si aún se dibuja la anterior, la nueva
-        # espera su turno con los datos más recientes; el tope evita que una racha de teclas la posponga.
+        # Vista en vivo: el primer cambio después de una pausa se ve en seguida (el temporizador en 0 junta los
+        # cambios que llegan a la vez, p. ej. al pegar o limpiar). Mientras se escribe, la vista se pide
+        # ESPERA_VISTA_MS después de la última tecla, y el tope (TOPE_VISTA_MS) evita que una racha de teclas la
+        # posponga. Si aún se dibuja la anterior, la nueva espera su turno con los datos más recientes.
         self.temporizador = QTimer(self)
         self.temporizador.setSingleShot(True)
-        self.temporizador.setInterval(0)
+        self.temporizador.setInterval(ESPERA_VISTA_MS)
         self.temporizador.timeout.connect(self._render_vista)
         self.tope_vista = QTimer(self)
         self.tope_vista.setSingleShot(True)
-        self.tope_vista.setInterval(200)
+        self.tope_vista.setInterval(TOPE_VISTA_MS)
         self.tope_vista.timeout.connect(self._render_vista)
+        self._t_nitida = QTimer(self)    # al dejar de escribir: la vista nítida (si se dibujó más chica)
+        self._t_nitida.setSingleShot(True)
+        self._t_nitida.setInterval(NITIDA_MS)
+        self._t_nitida.timeout.connect(self._pedir_nitida)
         self.aviso_ring = QTimer(self)   # el anillo solo aparece si la vista tarda (sin parpadeos)
         self.aviso_ring.setSingleShot(True)
         self.aviso_ring.setInterval(450)
@@ -1126,9 +1300,33 @@ class NuevoInterface(QWidget):
             self._botones_resultado()
             self.estado.setText("Hay cambios sin generar · el comprobante guardado es el anterior")
         if programar and self.en_vivo.isChecked():
-            self.temporizador.start()
-            if not self.tope_vista.isActive():
-                self.tope_vista.start()
+            ahora = time.monotonic()
+            pausa = ahora - self._ultimo_cambio > TOPE_VISTA_MS / 1000 and not self.vista_ocupada
+            self._ultimo_cambio = ahora
+            self._t_nitida.start()
+            if pausa:                     # primer cambio después de una pausa: se ve en seguida
+                self.temporizador.start(0)
+            elif not (self.temporizador.isActive() and self.temporizador.interval() == 0):
+                self.temporizador.start(ESPERA_VISTA_MS)    # escribiendo: se junta hasta que paran las teclas
+                if not self.tope_vista.isActive():
+                    self.tope_vista.start()
+
+    def _escribiendo(self):
+        return time.monotonic() - self._ultimo_cambio < NITIDA_MS / 1000
+
+    def quieto(self, segundos):
+        """Nadie cambió nada en los últimos segundos, no hay una vista dibujándose, no se está generando y no se
+        ve ninguna animación de esta pantalla (claqueta, «¡Listo!», zoom)."""
+        return (time.monotonic() - self._ultimo_cambio > segundos and not self.vista_ocupada
+                and not self.velo.isVisible() and not self._zoom_animandose()
+                and not (self.trabajo is not None and self.trabajo.isRunning()))
+
+    def _pedir_nitida(self):
+        """Se dejó de escribir: si la vista se dibujó más chica para ir rápido (ver _render_vista), la nítida."""
+        pix = getattr(self, "pix", None)
+        if (self.en_vivo.isChecked() and self.vista_ruta and self._imagen_actual() == self.vista_ruta
+                and pix is not None and max(pix.width(), pix.height()) + 48 < self._lado_vista()):
+            self._render_vista()
 
     # ================= Vista previa =================
 
@@ -1158,30 +1356,31 @@ class NuevoInterface(QWidget):
         self.vista_pendiente = False
         self.vista_ocupada = True
         self.n_vista += 1
-        destino = Path(tempfile.gettempdir()) / f"cinema_vista_{self.n_vista % 2}.jpg"
         self.aviso_ring.start()
         if self.vista_ruta is None and (not self.ultimo or self.sin_generar):
             self.estado.setText("Preparando la vista previa…")
-        hilo = Trabajo(self._datos(para_vista=True), self.cfg, destino=str(destino), calidad=80,
-                       vista=True, lado=self._lado_vista())
-        hilo.listo.connect(self._vista_lista)
-        hilo.fallo.connect(self._vista_fallo)
-        hilo.finished.connect(lambda h=hilo: self._hilo_vista_terminado(h))
-        self._hilos_vista.add(hilo)
-        self.vista_trabajo = hilo
-        hilo.start()
+        lado = self._lado_vista()
+        if self._escribiendo():     # mientras se escribe, como mucho LADO_RAPIDO (rápida); la nítida, al parar
+            lado = min(lado, int(LADO_RAPIDO * self.devicePixelRatioF()))
+        self._motor_vista.pedir(self.n_vista, self._datos(para_vista=True), self.cfg, lado)
 
-    def _hilo_vista_terminado(self, hilo):
-        hilo.wait()   # ya está saliendo de run(): así no se destruye un QThread vivo
-        self._hilos_vista.discard(hilo)
-        if hilo is self.vista_trabajo and self.vista_ocupada:   # terminó sin avisar listo/fallo
-            self.vista_ocupada = False
-            self._parar_ring()
-            if self.vista_pendiente:
-                self._render_vista()
+    @Slot(int, QImage)
+    def _llego_vista(self, n, imagen):
+        # en memoria: el archivo (cinema_vista_N.jpg) se escribe recién si se abre afuera (_archivo_actual)
+        self._imagen_llegada = imagen
+        self._vista_lista(str(Path(tempfile.gettempdir()) / f"cinema_vista_{n % 2}.jpg"))
+
+    @Slot(int, str)
+    def _fallo_vista(self, n, msg):
+        self._vista_fallo(msg)
+
+    def cerrar(self):
+        """La ventana se cierra: termina el hilo de la vista en vivo."""
+        self._motor_vista.parar()
 
     def _vista_lista(self, ruta):
         self.vista_ocupada = False
+        imagen, self._imagen_llegada = self._imagen_llegada, None
         if self.ultimo and not self.sin_generar:
             self._parar_ring()
             return  # se está mostrando el comprobante final
@@ -1192,9 +1391,7 @@ class NuevoInterface(QWidget):
                  "Así quedará · se actualiza mientras escribes")
         if self.estado.text() != texto:
             self.estado.setText(texto)
-        hilo = self.vista_trabajo   # una vista a la vez: es el que acaba de avisar
-        propia = hilo is not None and Path(ruta).stem == Path(str(hilo.destino)).stem
-        self.vista_imagen = hilo.imagen if propia else None   # en memoria: el archivo se escribe al abrirla
+        self.vista_imagen = imagen   # en memoria: el archivo se escribe al abrirla
         self._poner_imagen(ruta, self.vista_imagen)
         if self.vista_pendiente:
             self._render_vista()
@@ -1228,10 +1425,19 @@ class NuevoInterface(QWidget):
     def _poner_imagen(self, ruta, imagen=None):
         # QImage y no QPixmap(ruta): QPixmap guarda en caché por nombre y hora (en segundos) y,
         # con la vista en vivo rápida, podía mostrar la imagen anterior del mismo archivo.
-        # imagen: la vista en vivo ya leída en su hilo (así la ventana no se traba al recibirla).
-        self.pix = QPixmap.fromImage(imagen if imagen is not None and not imagen.isNull() else QImage(str(ruta)))
+        # imagen: la ya dibujada en su hilo (vista en vivo o comprobante recién generado): la ventana ni la lee
+        # del disco ni la convierte (se pinta tal cual: sin copias de 140 MB en el hilo de la ventana).
+        self.pix = imagen if imagen is not None and not imagen.isNull() else QImage(str(ruta))
+        if self._pantalla_lista is not None and self._pantalla_lista[0] is not self.pix:
+            self._pantalla_lista = None
         self.lienzo.fuente = self.pix
         self._ajustar_imagen()
+
+    def _tam_pantalla(self):
+        """Tamaño (píxeles reales) con que se ve el comprobante con el zoom actual (como en _ajustar_imagen)."""
+        dpr = self.devicePixelRatioF()
+        ancho, alto = self._tam_ajustado()
+        return int(ancho * self.zoom * dpr), int(alto * self.zoom * dpr)
 
     def _tam_ajustado(self):
         """Ancho y alto (px lógicos) del comprobante ajustado al panel: el 100 % del zoom."""
@@ -1252,22 +1458,25 @@ class NuevoInterface(QWidget):
         return self._ani_zoom.state() == QAbstractAnimation.Running
 
     def _ajustar_imagen(self):
-        if not getattr(self, "pix", None) or self.pix.isNull() or not self.panel_vista.isVisible():
+        pix = getattr(self, "pix", None)
+        if pix is None or pix.isNull() or not self.panel_vista.isVisible():
             return
         if self._zoom_animandose():   # a mitad del zoom: se dibuja la original; la nítida va al final
             self.lienzo.update()
             return
         dpr = self.devicePixelRatioF()          # pantallas Retina / 4K: la imagen se escala a sus píxeles reales
-        ancho, alto = self._tam_ajustado()
-        w, h = int(ancho * self.zoom * dpr), int(alto * self.zoom * dpr)
+        w, h = self._tam_pantalla()
         self.lienzo.fuente = self.pix
         if self.zoom > 1.001 and self.pix.height() < h - 1:
             # ampliada más que la imagen: se dibuja al vuelo (igual de nítida que escalarla antes, sin la
             # pausa ni una copia enorme en memoria); luego se dibuja una más grande
             self.lienzo.escalar(w / dpr, h / dpr)
         else:
+            lista = self._pantalla_lista
             if abs(self.pix.height() - h) <= 1 and abs(self.pix.width() - w) <= 2:
-                img = QPixmap(self.pix)   # la vista en vivo ya viene del tamaño justo: escalarla solo la suaviza
+                img = self.pix   # la vista en vivo ya viene del tamaño justo: escalarla solo la suaviza
+            elif lista is not None and lista[0] is self.pix and lista[1] == (w, h):
+                img = lista[2]   # el comprobante recién generado: ya reducido en su hilo
             else:   # más chica que la imagen: se reduce con calidad (al vuelo se vería granulada)
                 img = self.pix.scaled(w, h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
             img.setDevicePixelRatio(dpr)
@@ -1277,7 +1486,10 @@ class NuevoInterface(QWidget):
             self.velo.cubrir()
         if (self.en_vivo.isChecked() and self.vista_ruta and self._imagen_actual() == self.vista_ruta
                 and max(self.pix.width(), self.pix.height()) + 48 < self._lado_vista()):
-            self.temporizador.start()   # la ventana creció o hay zoom: pedir la vista más nítida
+            if self._escribiendo():
+                self._t_nitida.start()      # se está escribiendo: la nítida cuando paren las teclas
+            else:
+                self.temporizador.start(0)  # la ventana creció o hay zoom: pedir la vista más nítida
 
     def _poner_zoom(self, factor, ancla=None, animar=True):
         """Cambia el zoom (1 = ajustado al panel) manteniendo quieto el punto bajo el mouse (ancla, en
@@ -1455,15 +1667,19 @@ class NuevoInterface(QWidget):
         self.btn_copiar.setToolTip(espera or "Copiar el comprobante para pegarlo")
         self.btn_wa.setToolTip(espera or "Abre el chat del cliente; el comprobante queda copiado para pegar")
 
+    def _mitad(self, ruta):
+        """La mitad para copiar del comprobante ruta, si es el recién generado (ya preparada en su hilo)."""
+        return self._mitad_ultimo[1] if self._mitad_ultimo and self._mitad_ultimo[0] == ruta else None
+
     def copiar(self):
         if self.ultimo:
-            copiar_imagen(self.ultimo)
+            copiar_imagen(self.ultimo, self._mitad(self.ultimo))
             aviso(self, "success", "Copiado", f"Pégalo en WhatsApp con {CTRL}V.")
 
     def whatsapp(self):
         if not self.ultimo:
             return
-        copiar_imagen(self.ultimo)
+        copiar_imagen(self.ultimo, self._mitad(self.ultimo))
         if abrir_whatsapp(self.telefono.text(), self.festejado.text()):
             aviso(self, "success", "WhatsApp", f"Se abrió el chat del cliente. Pega el comprobante con {CTRL}V.", 6000)
         else:
@@ -1482,6 +1698,7 @@ class NuevoInterface(QWidget):
         self.reserva.setValue(int(self.cfg.get("reserva_por_defecto", 600)))
         self.zona.limpiar()
         self.ultimo = None
+        self._mitad_ultimo = None
         self.cliente_id = None
         self.sin_generar = False
         self._botones_resultado()
@@ -1512,7 +1729,8 @@ class NuevoInterface(QWidget):
         if self.compacto:
             self._ver_vista(True)
         self.velo.mostrar("cargando", "Creando el comprobante…", "Guardando el JPG")
-        self.trabajo = Trabajo(self.datos, self.cfg)
+        # el hilo deja también la imagen del tamaño en pantalla y la mitad para copiar (ver Trabajo)
+        self.trabajo = Trabajo(self.datos, self.cfg, tam_pantalla=self._tam_pantalla())
         self.trabajo.listo.connect(self._listo)
         self.trabajo.fallo.connect(self._fallo)
         self.trabajo.start()
@@ -1545,8 +1763,15 @@ class NuevoInterface(QWidget):
         self.estado.setText(Path(ruta).name)
         if self.compacto:
             self._ver_vista(True)       # en ventanas angostas se muestra el comprobante terminado
-        self._poner_imagen(ruta)
-        copiar_imagen(ruta)
+        hilo = self.trabajo             # lo ya dibujado en el hilo: la ventana no vuelve a leer el JPG
+        imagen, mitad, pantalla = (hilo.imagen, hilo.mitad, hilo.pantalla) if hilo else (None, None, None)
+        if hilo:
+            hilo.imagen = hilo.mitad = hilo.pantalla = None
+        self._mitad_ultimo = (ruta, mitad) if mitad is not None else None
+        if imagen is not None and pantalla is not None:
+            self._pantalla_lista = (imagen, hilo.tam_pantalla, pantalla)
+        self._poner_imagen(ruta, imagen)
+        copiar_imagen(ruta, mitad)
         self.velo.mostrar("listo", "¡Comprobante corregido!" if corregido else "¡Comprobante listo!",
                                  f"Guardado y copiado · pégalo en WhatsApp con {CTRL}V", 2600)
         aviso(self, "success", "Comprobante corregido" if corregido else "Comprobante listo",

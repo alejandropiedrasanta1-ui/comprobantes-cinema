@@ -62,6 +62,9 @@ class Ventana(MSFluentWindow):
         self.setMicaEffectEnabled(False)
         self.setCustomBackgroundColor(QColor("#F5F5F7"), QColor("#0F0F12"))
         self.navigationInterface.setSelectedColor(QColor(estilo.ROJO), QColor(estilo.ROJO_CLARO))
+        # Sin la animación de Fluent al cambiar de pantalla: movía la página entera 300 ms repintándola en cada
+        # cuadro (y justo entonces cada pantalla lee la base): el cambio ahora es inmediato.
+        self.stackedWidget.setAnimationEnabled(False)
 
         self.nuevo = NuevoInterface(cfg, self)
         self.historial = HistorialInterface(cfg, self)
@@ -73,7 +76,7 @@ class Ventana(MSFluentWindow):
         self.addSubInterface(self.paquetes, FIF.SHOPPING_CART, "Paquetes")
         self.addSubInterface(self.ajustes, FIF.SETTING, "Ajustes", position=NavigationItemPosition.BOTTOM)
 
-        self.nuevo.registrado.connect(self.historial.refrescar)
+        self.nuevo.registrado.connect(self.historial.datos_cambiados)   # (oculta: relee al volver a ella)
         self.historial.pedir_nuevo.connect(lambda: self.switchTo(self.nuevo))
         self.paquetes.precios_cambiados.connect(self.nuevo.actualizar_precios)
         QShortcut(QKeySequence.Paste, self, activated=self._pegar)
@@ -84,6 +87,22 @@ class Ventana(MSFluentWindow):
 
         self.ajustar_a_pantalla()
         QTimer.singleShot(0, lambda: self.nuevo._render_vista())   # la primera vista, apenas se ve la ventana
+        QTimer.singleShot(1500, self._armar_paquetes)              # «Paquetes», cuando el programa esté quieto
+
+    def _armar_paquetes(self):
+        """Arma la pantalla «Paquetes» de a poco (un pedazo corto cada vez) mientras nadie escribe, genera ni
+        mira una animación (antes: toda de una vez 400 ms después de abrir, justo cuando uno empieza a escribir:
+        ≈0,3 s con la ventana trabada). Lo que no se alcance se termina al entrar a ella."""
+        if self.paquetes.armada or not self.isVisible():
+            return
+        if not self.nuevo.quieto(1.5):
+            QTimer.singleShot(1000, self._armar_paquetes)
+        elif self.paquetes.armar_un_paso():
+            QTimer.singleShot(30, self._armar_paquetes)
+
+    def closeEvent(self, e):
+        self.nuevo.cerrar()             # termina el hilo de la vista en vivo
+        super().closeEvent(e)
 
     def ajustar_a_pantalla(self):
         """Tamaño según la pantalla (sin la barra de menú ni el Dock / la barra de tareas): cabe completa en una
@@ -140,6 +159,9 @@ def configurar_letra():
 
 
 def main():
+    # El hilo de la ventana recupera Python cada 1 ms (no 5 ms) cuando un hilo de dibujo lo está usando:
+    # escribir y mover el mouse siguen fluidos mientras se dibuja la vista o se guarda el comprobante.
+    sys.setswitchinterval(0.001)
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
     # Español: calendario, botones y textos de Fluent-Widgets y de Qt

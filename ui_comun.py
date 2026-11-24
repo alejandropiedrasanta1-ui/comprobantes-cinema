@@ -15,8 +15,9 @@ from PySide6.QtGui import (QColor, QDesktopServices, QFont, QImage, QImageReader
 from PySide6.QtWidgets import (QApplication, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLayout, QSizePolicy,
                                QVBoxLayout, QWidget)
 from qfluentwidgets import (BodyLabel, CaptionLabel, FluentIcon as FIF, Flyout, FlyoutAnimationType,
-                            InfoBar, InfoBarPosition, LineEdit, PushButton, SpinBox, StrongBodyLabel, SubtitleLabel,
-                            ToolTipFilter, TransparentToolButton, isDarkTheme, themeColor)
+                            IndeterminateProgressRing, InfoBar, InfoBarPosition, LineEdit, PushButton, SpinBox,
+                            StrongBodyLabel, SubtitleLabel, ToolTipFilter, TransparentToolButton, isDarkTheme,
+                            themeColor)
 from qfluentwidgets.components.date_time.fast_calendar_view import FastCalendarView
 from qfluentwidgets.components.widgets.line_edit import LineEditButton
 
@@ -104,16 +105,27 @@ def abrir_carpeta_si_toca(cfg, ruta, espera_ms=900):
         QTimer.singleShot(espera_ms, lambda: mostrar_en_carpeta(ruta))
 
 
-def copiar_imagen(ruta):
+def mitad_para_copiar(img):
+    """La imagen que se copia: a la mitad si es el comprobante grande (ver copiar_imagen). Se prepara en el hilo
+    que lo dibuja: así la ventana no tiene que volver a leer el JPG."""
+    if img is None or img.isNull() or img.height() <= 3600:
+        return img
+    return img.scaled(img.width() // 2, img.height() // 2, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+
+
+def copiar_imagen(ruta, imagen=None):
     """Copia el comprobante: como imagen (WhatsApp Web/Escritorio) y como archivo. La imagen va a la mitad
     (2480×3508, igual de nítida en un chat, que la reduce de todas formas): la de tamaño completo
-    (4960×7016) congelaba la ventana casi un segundo. El archivo copiado es el completo."""
-    lector = QImageReader(str(ruta))
-    tam = lector.size()
-    if tam.isValid() and tam.height() > 3600:
-        lector.setScaledSize(tam / 2)   # el JPG se decodifica directo a la mitad (rápido)
+    (4960×7016) congelaba la ventana casi un segundo. El archivo copiado es el completo.
+    imagen: la mitad ya preparada (mitad_para_copiar); si no se da, se lee del JPG."""
+    if imagen is None or imagen.isNull():
+        lector = QImageReader(str(ruta))
+        tam = lector.size()
+        if tam.isValid() and tam.height() > 3600:
+            lector.setScaledSize(tam / 2)   # el JPG se decodifica directo a la mitad (rápido)
+        imagen = lector.read()
     datos = QMimeData()
-    datos.setImageData(lector.read())
+    datos.setImageData(imagen)
     datos.setUrls([QUrl.fromLocalFile(str(ruta))])
     QApplication.clipboard().setMimeData(datos)
 
@@ -139,15 +151,18 @@ def aviso(padre, tipo, titulo, texto, duracion=4000, ruta_abrir=None):
 
 
 class Trabajo(QThread):
-    """Dibuja el comprobante (o la vista previa) sin congelar la ventana."""
+    """Dibuja el comprobante (o la vista previa) sin congelar la ventana. Al terminar deja listo, en este
+    hilo: imagen (el comprobante dibujado), mitad (la que se copia) y pantalla (del tamaño tam_pantalla, en
+    píxeles reales): la ventana ya no vuelve a leer el JPG (la trababa casi un segundo justo al decir «¡Listo!»)."""
     listo = Signal(str)
     fallo = Signal(str)
 
-    def __init__(self, datos, cfg, destino=None, calidad=None, vista=False, lado=None):
+    def __init__(self, datos, cfg, destino=None, calidad=None, vista=False, lado=None, tam_pantalla=None):
         super().__init__()
         self.datos, self.cfg, self.destino, self.calidad, self.vista = datos, cfg, destino, calidad, vista
         self.lado = lado
-        self.imagen = None   # vista en vivo: la imagen ya dibujada (aquí y no en la ventana, que no se traba)
+        self.tam_pantalla = tam_pantalla
+        self.imagen = self.mitad = self.pantalla = None
 
     def run(self):
         try:
@@ -155,11 +170,31 @@ class Trabajo(QThread):
                 self.imagen = motor.generar_vista(self.datos, self.cfg, self.lado)
                 ruta = Path(self.destino).with_suffix(".jpg")   # se escribe solo si se abre afuera (ver ui_nuevo)
             else:
-                ruta = motor.generar(self.datos, self.cfg, self.destino, self.calidad)
+                ruta, self.imagen = motor.generar_imagen(self.datos, self.cfg, self.destino, self.calidad)
+                self.mitad = mitad_para_copiar(self.imagen)
+                if self.tam_pantalla:
+                    self.pantalla = self.imagen.scaled(*self.tam_pantalla, Qt.KeepAspectRatio,
+                                                       Qt.SmoothTransformation)
             self.listo.emit(str(ruta))
         except Exception as e:  # se muestra al usuario
             traceback.print_exc()
             self.fallo.emit(str(e))
+
+
+class Anillo(IndeterminateProgressRing):
+    """Anillo de «trabajando…» que solo gira mientras se ve: el de Fluent-Widgets empieza a girar al crearse y
+    no para nunca, aunque esté oculto (decenas de llamadas por segundo durante toda la sesión)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent, start=False)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.start()
+
+    def hideEvent(self, e):
+        super().hideEvent(e)
+        self.stop()
 
 
 class Monto(SpinBox):

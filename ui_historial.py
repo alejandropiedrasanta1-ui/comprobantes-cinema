@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QBoxLayout, QGraphicsOpacityEf
                                QLabel, QListWidgetItem, QStyle, QStyledItemDelegate, QTableWidgetItem, QVBoxLayout,
                                QWidget)
 from qfluentwidgets import (CaptionLabel, FlowLayout, FluentIcon as FIF,
-                            IndeterminateProgressRing, ListItemDelegate, ListWidget, MessageBox, PrimaryPushButton, PushButton,
+                            ListItemDelegate, ListWidget, MessageBox, PrimaryPushButton, PushButton,
                             SearchLineEdit, SmoothScrollArea, StrongBodyLabel, SubtitleLabel,
                             TableItemDelegate, TableWidget, TitleLabel, TransparentPushButton, isDarkTheme)
 
@@ -19,7 +19,8 @@ import motor
 import registro
 import rutas
 from estilo import Cifra, Icono, Pildora, Separador, Tarjeta
-from ui_comun import (CTRL, COLOR_ESTADO, COLOR_PAQUETE, Avatar, BarraPago, CampoFecha, Kpi, Monto, NOMBRES_PAQUETE, Rejilla,
+from ui_comun import (CTRL, COLOR_ESTADO, COLOR_PAQUETE, Anillo, Avatar, BarraPago, CampoFecha, Kpi, Monto,
+                      NOMBRES_PAQUETE, Rejilla,
                       Trabajo, ZonaCaptura, abrir, abrir_carpeta_si_toca, abrir_whatsapp, aviso, color_avatar,
                       copiar_imagen, faltan,
                       iniciales, q)
@@ -311,12 +312,19 @@ class HistorialInterface(QWidget):
         super().__init__(parent)
         self.setObjectName("historial")
         self.cfg = cfg
-        self.clientes = []
+        self.clientes = []              # los que muestra la tabla (con búsqueda y filtro)
+        self._todos = []                # todos los clientes de la última lectura de la base
         self.actual = None
         self.trabajo = None
         self.filtro = "Todos"
         self.compacto = False
         self.viendo_detalle = False     # ventanas angostas: lista o detalle
+        self._firma = None              # registro.firma() de la última lectura
+        self._clave_datos = None        # (firma, día) de la última lectura: si no cambió, no se relee
+        self._firma_archivo = None      # fecha/tamaño del archivo en la última revisión (ver _vigilar)
+        self._sucio = True              # otra pantalla guardó algo: releer al volver a esta
+        self._clave_tabla = None        # lo que muestra la tabla: si no cambia, no se rehace
+        self._vueltas = 0
 
         raiz = QHBoxLayout(self)
         raiz.setContentsMargins(0, 0, 0, 0)
@@ -351,7 +359,11 @@ class HistorialInterface(QWidget):
 
         self.buscar = SearchLineEdit()
         self.buscar.setPlaceholderText(f"Buscar por nombre, teléfono, paquete o lugar…   {CTRL}F")
-        self.buscar.textChanged.connect(self.refrescar)
+        self._t_buscar = QTimer(self)      # la búsqueda filtra en memoria, 200 ms después de la última tecla
+        self._t_buscar.setSingleShot(True)
+        self._t_buscar.setInterval(200)
+        self._t_buscar.timeout.connect(self._aplicar_filtros)
+        self.buscar.textChanged.connect(lambda *_: self._t_buscar.start())
         self.chips = {}
         fila_chips = QWidget()
         hc = QHBoxLayout(fila_chips)
@@ -411,6 +423,9 @@ class HistorialInterface(QWidget):
         ve.addWidget(b_primero, 0, Qt.AlignHCenter)
         ve.addStretch(2)
         v.addWidget(self.vacio, 1)
+        # oculto hasta la primera lectura (al entrar a la pantalla): con la tabla y el estado vacío a la vez, la
+        # página pedía casi el doble de alto mínimo y la ventana crecía sola
+        self.vacio.hide()
         raiz.addWidget(izq, 1)
 
         # ---------- Panel de detalle ----------
@@ -521,7 +536,7 @@ class HistorialInterface(QWidget):
         fila_z = QHBoxLayout()
         b_pegar = TransparentPushButton(FIF.PASTE, f"Pegar captura ({CTRL}V)")
         b_pegar.clicked.connect(self.zona.pegar)
-        self.ring = IndeterminateProgressRing()
+        self.ring = Anillo()
         self.ring.setFixedSize(22, 22)
         self.ring.hide()
         fila_z.addWidget(b_pegar)
@@ -543,8 +558,7 @@ class HistorialInterface(QWidget):
         p.addWidget(self.b_borrar, 0, Qt.AlignHCenter)
         raiz.addLayout(marco)
 
-        self._detalle(None)
-        self.refrescar()
+        self._detalle(None)      # (la base se lee al entrar a la pantalla, no al abrir el programa)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -589,7 +603,10 @@ class HistorialInterface(QWidget):
     # ---------- datos ----------
     def showEvent(self, e):
         super().showEvent(e)
-        self.refrescar()
+        if self._clave_datos is None:
+            self.refrescar()            # la primera vez, antes de pintarse (sin tabla vacía de un instante)
+        else:                           # las demás, después de pintarse: si nada cambió, ni se relee
+            QTimer.singleShot(0, self._al_volver)
         QTimer.singleShot(0, self._columnas)
         if not hasattr(self, "_t_vigia"):
             # Cinema Reservas puede agregar o cambiar clientes mientras esta pantalla está abierta
@@ -601,13 +618,34 @@ class HistorialInterface(QWidget):
         super().hideEvent(e)
         if hasattr(self, "_t_vigia"):
             self._t_vigia.stop()
+        registro.soltar()               # mientras no se ve, historial.db no queda abierto
+
+    def _al_volver(self):
+        if self.isVisible():
+            self.refrescar(forzar=self._sucio)
+
+    def datos_cambiados(self):
+        """Otra pantalla guardó un cliente o un pago: se relee ya si esta pantalla se ve; si no, al volver a ella
+        (antes se releía aunque estuviera oculta)."""
+        self._sucio = True
+        if self.isVisible():
+            self.refrescar()
 
     def _vigilar(self):
+        """Cada 3 s mientras se ve: ¿cambió el historial (p. ej. Cinema Reservas agregó un cliente)? Primero la
+        fecha del archivo (instantáneo, sin abrir la base); solo si cambió —o cada 30 s, por si acaso— se
+        consulta la firma, que espera como mucho registro.ESPERA_LECTURA: si Reservas tiene la base ocupada,
+        «sin cambios por ahora» y se vuelve a mirar en la próxima vuelta."""
+        self._vueltas += 1
+        fa = registro.firma_archivo()
+        if fa == self._firma_archivo and self._vueltas % 10 and not self._sucio:
+            return
         try:
             f = registro.firma()
         except Exception:
             return
-        if f == getattr(self, "_firma", None):
+        if f == self._firma and not self._sucio:    # (sucio: una lectura anterior no se pudo hacer)
+            self._firma_archivo = fa
             return
         ocupado = (getattr(self.zona, "ruta", None) or self.buscar.hasFocus() or self.monto.hasFocus()
                    or self.fecha.hasFocus())
@@ -615,9 +653,9 @@ class HistorialInterface(QWidget):
             return
         self.refrescar()
 
-    def _series(self, todos):
+    def _series(self, todos, por_mes):
         """Datos de los mini gráficos: saldo por mes del evento (6 meses), días con evento este mes y
-        comprobantes de los últimos 8 meses."""
+        comprobantes de los últimos 8 meses (por_mes: {"AAAA-MM": n}, de registro.tablero)."""
         hoy = date.today()
 
         def mes_mas(n):
@@ -630,63 +668,81 @@ class HistorialInterface(QWidget):
                       if c.fecha_evento.year == hoy.year and c.fecha_evento.month == hoy.month}
         puntos = [1 if d in con_evento else (2 if d == hoy.day else 0) for d in range(1, dias + 1)]
         atras = [mes_mas(i) for i in range(-7, 1)]
-        cuenta = {m: 0 for m in atras}
-        for c in todos:
-            for _, fecha, *_ in registro.pagos(c.id):
-                d = date.fromisoformat(fecha)
-                if (d.year, d.month) in cuenta:
-                    cuenta[(d.year, d.month)] += 1
-        return cobrar, puntos, [cuenta[m] for m in atras]
+        return cobrar, puntos, [por_mes.get(f"{a:04d}-{m:02d}", 0) for a, m in atras]
 
-    def refrescar(self):
+    def refrescar(self, *_, forzar=True):
+        """Lee el historial (una sola vuelta a la base: registro.tablero) y rehace lo que cambió.
+        forzar=False: si la firma no cambió desde la última lectura, no hace nada."""
+        fa = registro.firma_archivo()
         try:
-            self._firma = registro.firma()
+            firma = registro.firma()
+        except Exception:               # base ocupada (Cinema Reservas escribiendo): se reintenta después
+            self._sucio = self._sucio or forzar
+            return
+        clave = (firma, date.today())
+        if not forzar and clave == self._clave_datos:
+            self._firma_archivo = fa
+            return
+        try:
+            todos, n_pagos, por_mes = registro.tablero()
         except Exception:
-            self._firma = None
-        r = registro.resumen()
-        todos = registro.clientes("")
-        cobrar, puntos, comprobantes = self._series(todos)
-        self.k_cobrar.poner_numero(int(r["por_cobrar"]), q, cobrar)      # las cifras cuentan al cambiar
-        self.k_mes.poner_numero(int(r["eventos_mes"]), str, puntos)
-        self.k_comp.poner_numero(int(r["comprobantes"]), str, comprobantes)
-        buscados = registro.clientes(self.buscar.text())
+            self._sucio = True
+            return
+        self._sucio = False
+        self._firma, self._clave_datos, self._firma_archivo = firma, clave, fa
+        self._todos = todos
+        hoy = clave[1]
+        cobrar, puntos, comprobantes = self._series(todos, por_mes)
+        self.k_cobrar.poner_numero(int(sum(c.saldo for c in todos)), q, cobrar)   # las cifras cuentan al cambiar
+        self.k_mes.poner_numero(sum(1 for c in todos if (c.fecha_evento.year, c.fecha_evento.month)
+                                    == (hoy.year, hoy.month)), str, puntos)
+        self.k_comp.poner_numero(int(n_pagos), str, comprobantes)
+        self._aplicar_filtros(datos_nuevos=True)
+
+    def _aplicar_filtros(self, datos_nuevos=False):
+        """Búsqueda y filtro sobre los clientes ya leídos (en memoria: escribir en el buscador no toca la base).
+        La tabla se rehace solo si cambió lo que muestra; datos_nuevos: se acaba de releer la base."""
+        buscados = registro.buscar(self._todos, self.buscar.text())
         for nombre, chip in self.chips.items():
             chip.poner(n=len(buscados) if nombre == "Todos" else sum(c.estado == nombre for c in buscados),
                        activo=nombre == self.filtro)
         seleccion = self.actual.id if self.actual else None
         self.clientes = [c for c in buscados if self.filtro == "Todos" or c.estado == self.filtro]
+        clave = tuple((c.id, c.festejado, c.telefono, c.evento, c.fecha_evento, c.paquete, c.saldo, c.estado)
+                      for c in self.clientes)
         self.tabla.blockSignals(True)
-        self.tabla.setRowCount(len(self.clientes))
-        fila_sel = -1
-        for f, c in enumerate(self.clientes):
-            for col in range(len(COLUMNAS)):
-                self.tabla.setItem(f, col, QTableWidgetItem(""))
-            self.tabla.item(f, 0).setData(DATOS, (c.festejado, c.evento))
-            self.tabla.item(f, 0).setToolTip(f"{c.festejado} · {c.telefono}")
-            self.tabla.item(f, COL_FECHA).setData(DATOS, c.fecha_evento)
-            self.tabla.item(f, COL_PAQUETE).setData(DATOS, c.paquete)
-            self.tabla.item(f, COL_SALDO).setData(DATOS, c.saldo)
-            self.tabla.item(f, COL_ESTADO).setData(DATOS, c.estado)
-            self.tabla.setRowHeight(f, 64)
-            if c.id == seleccion:
-                fila_sel = f
-        self.tabla.blockSignals(False)
-        vacio = not todos
-        self.vacio.setVisible(vacio)
-        self.marco_tabla.setVisible(not vacio)
+        if clave != self._clave_tabla:
+            self._clave_tabla = clave
+            self.tabla.setRowCount(len(self.clientes))
+            for f, c in enumerate(self.clientes):
+                for col in range(len(COLUMNAS)):
+                    self.tabla.setItem(f, col, QTableWidgetItem(""))
+                self.tabla.item(f, 0).setData(DATOS, (c.festejado, c.evento))
+                self.tabla.item(f, 0).setToolTip(f"{c.festejado} · {c.telefono}")
+                self.tabla.item(f, COL_FECHA).setData(DATOS, c.fecha_evento)
+                self.tabla.item(f, COL_PAQUETE).setData(DATOS, c.paquete)
+                self.tabla.item(f, COL_SALDO).setData(DATOS, c.saldo)
+                self.tabla.item(f, COL_ESTADO).setData(DATOS, c.estado)
+                self.tabla.setRowHeight(f, 64)
+        fila_sel = next((f for f, c in enumerate(self.clientes) if c.id == seleccion), -1)
         if fila_sel >= 0:
-            self.tabla.selectRow(fila_sel)
-            self._detalle(registro.cliente(seleccion))
-        else:
-            self.tabla.blockSignals(True)            # sin cliente elegido, ninguna fila marcada (p. ej. al filtrar)
+            if [i.row() for i in self.tabla.selectionModel().selectedRows()] != [fila_sel]:
+                self.tabla.selectRow(fila_sel)
+        else:                                        # sin cliente elegido, ninguna fila marcada (p. ej. al filtrar)
             self.tabla.clearSelection()
             self.tabla.setCurrentCell(-1, -1)
-            self.tabla.blockSignals(False)
+        self.tabla.blockSignals(False)
+        vacio = not self._todos
+        self.vacio.setVisible(vacio)
+        self.marco_tabla.setVisible(not vacio)
+        if fila_sel < 0:
             self._detalle(None)
+        elif datos_nuevos:                           # el elegido sigue en la lista: sus datos recién leídos
+            self._detalle(self.clientes[fila_sel])
 
     def _filtrar(self, nombre):
         self.filtro = nombre
-        self.refrescar()
+        self._aplicar_filtros()
 
     def _seleccion(self):
         filas = self.tabla.selectionModel().selectedRows()
@@ -729,8 +785,23 @@ class HistorialInterface(QWidget):
         self.d_barra.poner(c.pagado, c.total)
         self.d_saldo.poner_numero(int(c.saldo), q)
         self.d_saldo.poner_color(estilo.ROJO if c.saldo > 0 else estilo.VERDE)
+        self._poner_pagos(c)
+        debe = c.saldo > 0
+        self.caja_abono.setVisible(debe)
+        self.t_abono.setVisible(debe)
+        self.pagado_ok.setVisible(not debe)
+        if debe:
+            self.monto.setValue(int(c.saldo))
+            self.fecha.setDate(QDate.currentDate())
+            self.zona.limpiar()
+
+    def _poner_pagos(self, c):
         self.lista.clear()
-        pagos = registro.pagos(c.id)
+        try:
+            pagos = registro.pagos(c.id)
+        except Exception:     # base ocupada un instante (Cinema Reservas guardando): se vuelve a intentar
+            pagos = []
+            QTimer.singleShot(500, lambda: self.actual is c and self._poner_pagos(c))
         for i, (_, fecha, monto, concepto, comprobante) in enumerate(pagos):
             it = QListWidgetItem()
             it.setData(Qt.UserRole, comprobante)
@@ -741,14 +812,6 @@ class HistorialInterface(QWidget):
         if self.lista.count():
             self.lista.setCurrentRow(self.lista.count() - 1)
         self.lista.setFixedHeight(min(3, max(1, self.lista.count())) * 50 + 6)   # el alto justo (hasta 3 a la vista)
-        debe = c.saldo > 0
-        self.caja_abono.setVisible(debe)
-        self.t_abono.setVisible(debe)
-        self.pagado_ok.setVisible(not debe)
-        if debe:
-            self.monto.setValue(int(c.saldo))
-            self.fecha.setDate(QDate.currentDate())
-            self.zona.limpiar()
 
     def _pago_actual(self):
         it = self.lista.currentItem()
@@ -822,7 +885,11 @@ class HistorialInterface(QWidget):
         d = self.datos
         registro.agregar_pago(self.actual.id, d["fecha_comprobante"], d["monto"],
                               motor.CONCEPTOS[d["concepto"]].title(), ruta)
-        copiar_imagen(ruta)
+        hilo = self.trabajo             # la mitad para copiar ya viene hecha del hilo (sin volver a leer el JPG)
+        mitad = hilo.mitad if hilo else None
+        if hilo:
+            hilo.imagen = hilo.mitad = None
+        copiar_imagen(ruta, mitad)
         self.refrescar()
         aviso(self, "success", "Abono registrado",
               f"Saldo: {q(d['saldo'])}. Comprobante copiado: pégalo en WhatsApp con {CTRL}V.", 7000,

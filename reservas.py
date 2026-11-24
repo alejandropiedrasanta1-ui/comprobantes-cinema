@@ -9,11 +9,9 @@ clientes, pagos e imágenes de comprobante en los dos sentidos. Aquí solo está
 """
 import json
 import os
-import ssl
 import subprocess
 import sys
 import threading
-import urllib.request
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
@@ -72,6 +70,7 @@ def enlazados():
 
 # ---------- hablar con Reservas (solo en este equipo: 127.0.0.1) ----------
 def _contexto():
+    import ssl   # (aquí y no arriba: importarlo al abrir el programa costaba ≈50 ms)
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE      # certificado local de Reservas (autofirmado)
@@ -79,6 +78,7 @@ def _contexto():
 
 
 def _post(ruta, espera=3):
+    import urllib.request
     req = urllib.request.Request(API + ruta, data=b"{}", method="POST",
                                  headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=espera, context=_contexto()) as r:

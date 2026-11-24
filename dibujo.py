@@ -9,11 +9,12 @@ Un comprobante completo (2480×3508) tarda ≈0,1 s; la vista en vivo se dibuja 
 pantalla (≈20 ms)."""
 import json
 import threading
+from collections import OrderedDict
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import (QColor, QFont, QFontDatabase, QFontMetricsF, QGuiApplication, QImage, QPainter,
-                           QPainterPath, QPen)
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt
+from PySide6.QtGui import (QColor, QFont, QFontDatabase, QFontMetricsF, QGuiApplication, QImage, QImageReader,
+                           QPainter, QPainterPath, QPen)
 
 import lista
 import rutas
@@ -39,8 +40,16 @@ _candado = threading.Lock()
 _familias = {}                 # nombre PostScript → (familia, estilo) para Qt
 _diseno = None
 _piezas = {}                   # nombre → QImage
-_fondos = {}                   # ancho → fondo ya escalado (la vista en vivo pide siempre el mismo)
 _app = None
+# El fondo (4960×7016, 139 MB en memoria) no se lee al abrir el programa: la vista en vivo usa la mitad, que se
+# decodifica ya reducida la primera vez que hace falta (en su hilo), y el completo se lee recién al generar.
+_candado_fondo = threading.Lock()
+_tam_fondo = None              # QSize del fondo completo (leído del encabezado del JPG, sin decodificarlo)
+_fuentes_fondo = {}            # "completo" / "mitad" → QImage RGB32
+_fondos = OrderedDict()        # ancho → fondo escalado; el usado más hace poco al final (se van los viejos)
+FONDOS_MAX = 5                 # cuántos tamaños se guardan…
+FONDOS_MAX_MB = 240            # …y cuánta memoria pueden ocupar entre todos
+PASO_FONDO = 256               # los anchos se redondean a este paso: al cambiar la ventana o el zoom casi siempre ya está
 
 
 def carpeta():
@@ -49,8 +58,8 @@ def carpeta():
 
 def preparar():
     """Carga las letras y el diseño (una vez). Conviene llamarla al abrir el programa, en el hilo
-    principal; si no hay aplicación de Qt (pruebas sin ventana) se crea una."""
-    global _diseno, _app
+    principal; si no hay aplicación de Qt (pruebas sin ventana) se crea una. El fondo no: ver _fondo()."""
+    global _diseno, _app, _tam_fondo
     with _candado:
         if _diseno is not None:
             return _diseno
@@ -69,10 +78,10 @@ def preparar():
             if img.isNull():
                 raise RuntimeError(f"Falta la pieza del diseño: {nombre}.png")
             _piezas[nombre] = img.convertToFormat(QImage.Format_ARGB32_Premultiplied)
-        fondo = QImage(str(carpeta() / "fondo.jpg"))
-        if fondo.isNull():
+        tam = QImageReader(str(carpeta() / "fondo.jpg")).size()    # solo el encabezado (instantáneo)
+        if not tam.isValid():
             raise RuntimeError("Falta el fondo del comprobante (PLANTILLAS/DISENO/fondo.jpg)")
-        _fondos[fondo.width()] = fondo.convertToFormat(QImage.Format_RGB32)
+        _tam_fondo = tam
         _diseno = d
         return d
 
@@ -295,16 +304,43 @@ def _pieza(p, nombre):
     p.drawImage(QRectF(x0, y0, x1 - x0, y1 - y0), _piezas[nombre])
 
 
+def _fuente_fondo(clave):
+    """El fondo completo o la mitad («mitad»: el JPG se decodifica ya reducido, 4 veces menos trabajo y memoria).
+    Se lee la primera vez que hace falta, en el hilo que dibuja. (Llamar con _candado_fondo tomado.)"""
+    img = _fuentes_fondo.get(clave)
+    if img is None:
+        lector = QImageReader(str(carpeta() / "fondo.jpg"))
+        if clave == "mitad":
+            lector.setScaledSize(QSize(_tam_fondo.width() // 2, _tam_fondo.height() // 2))
+        img = lector.read()
+        if img.isNull():
+            raise RuntimeError(f"No se pudo leer el fondo del comprobante: {lector.errorString()}")
+        img = img.convertToFormat(QImage.Format_RGB32)
+        _fuentes_fondo[clave] = img
+    return img
+
+
 def _fondo(ancho_px):
-    """El fondo del ancho pedido (se guarda: la vista en vivo pide siempre el mismo tamaño)."""
-    with _candado:
-        if ancho_px not in _fondos:
-            original = _fondos[max(_fondos)]
-            if len(_fondos) > 3:
-                for w in [w for w in _fondos if w != original.width()]:
-                    del _fondos[w]
-            _fondos[ancho_px] = original.scaledToWidth(ancho_px, Qt.SmoothTransformation)
-        return _fondos[ancho_px]
+    """El fondo para un dibujo de ancho_px. Del tamaño exacto si es el completo (el comprobante guardado) o la
+    mitad; si no, uno un poco más grande (ancho redondeado hacia arriba a PASO_FONDO) que dibujar() ajusta al
+    pintarlo. Se guardan los últimos FONDOS_MAX tamaños usados (el que lleva más tiempo sin usarse sale primero)."""
+    diseno()
+    with _candado_fondo:
+        completo = _tam_fondo.width()
+        clave = "mitad" if ancho_px <= completo // 2 else "completo"
+        fuente_w = completo // 2 if clave == "mitad" else completo
+        ancho = min(-(-ancho_px // PASO_FONDO) * PASO_FONDO, fuente_w)
+        if ancho_px == fuente_w or ancho == fuente_w:
+            return _fuente_fondo(clave)
+        if ancho in _fondos:
+            _fondos.move_to_end(ancho)
+            return _fondos[ancho]
+        img = _fuente_fondo(clave).scaledToWidth(ancho, Qt.SmoothTransformation)
+        _fondos[ancho] = img
+        while len(_fondos) > 1 and (len(_fondos) > FONDOS_MAX
+                                    or sum(f.sizeInBytes() for f in _fondos.values()) > FONDOS_MAX_MB * 1e6):
+            _fondos.popitem(last=False)
+        return img
 
 
 def dibujar(textos, items, captura=None, evento="BODA", completo=False, lado=None, escala=None):
@@ -319,7 +355,11 @@ def dibujar(textos, items, captura=None, evento="BODA", completo=False, lado=Non
     img = QImage(w, h, QImage.Format_RGB32)
     p = QPainter(img)
     p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform | QPainter.TextAntialiasing)
-    p.drawImage(0, 0, _fondo(w))
+    fondo = _fondo(w)
+    if fondo.width() == w:
+        p.drawImage(0, 0, fondo)
+    else:                                   # un poco más grande (ver _fondo): se ajusta al pintarlo, suave
+        p.drawImage(QRectF(0, 0, w, h), fondo)
     p.scale(w / W, h / H)
     if captura is not None and not captura.isNull():
         x, y, cw, ch = d["captura"]

@@ -215,6 +215,12 @@ def generar(datos, cfg=None, destino=None, calidad=None, lado=None):
     de este pago; si no se da, total - monto) y servicios ([[título, detalle, ícono], …]: el paquete
     con sus cambios y los extras; si no se da, los del paquete). Devuelve la ruta del JPG.
     destino: archivo a escribir (si no, uno nuevo en la carpeta de salida); lado: alto de la imagen."""
+    return generar_imagen(datos, cfg, destino, calidad, lado)[0]
+
+
+def generar_imagen(datos, cfg=None, destino=None, calidad=None, lado=None):
+    """Como generar(), pero devuelve (ruta del JPG, comprobante dibujado como QImage): así la ventana no tiene
+    que volver a leer el JPG recién guardado."""
     cfg = cfg or cargar_config()
     textos, evento, _, concepto = _textos(datos, cfg)
     fe = datos["fecha_evento"]
@@ -228,8 +234,9 @@ def generar(datos, cfg=None, destino=None, calidad=None, lado=None):
             salida, f"COMPROBANTE - {evento} {datos['paquete']} - {datos['festejado'].strip()} - "
                     f"{fe.day:02d}-{fe.month:02d}-{fe.year} - {CONCEPTOS.get(concepto, concepto)}")
     calidad = calidad or cfg.get("calidad_jpg", CALIDAD_POR_DEFECTO)
-    guardar_jpg(dibujar(datos, cfg, lado), destino, calidad)
-    return destino
+    img = dibujar(datos, cfg, lado)
+    guardar_jpg(img, destino, calidad)
+    return destino, img
 
 
 CALIDAD_POR_DEFECTO = 85
@@ -238,17 +245,20 @@ CALIDAD_MAX = 90   # el comprobante sale al doble de resolución: más calidad n
 
 def guardar_jpg(img, destino, calidad=CALIDAD_POR_DEFECTO):
     """Guarda un QImage como JPG con Pillow: color sin submuestreo (el rojo de la lista queda nítido),
-    compresión optimizada y progresiva (≈15 % menos peso con la misma imagen) y sin metadatos (no quedan
-    rutas ni datos viejos). Calidad hasta CALIDAD_MAX."""
+    compresión optimizada y sin metadatos (no quedan rutas ni datos viejos). Calidad hasta CALIDAD_MAX.
+    JPG normal (no progresivo): los mismos píxeles, ≈4 % más de peso y la mitad del tiempo (o menos). Pillow lee
+    los píxeles directo del QImage en RGBX, sin copias intermedias de más de 100 MB."""
     calidad = max(50, min(int(calidad), CALIDAD_MAX))
     from PySide6.QtGui import QImage
-    rgb = img.convertToFormat(QImage.Format_RGB888)
-    im = Image.frombuffer("RGB", (rgb.width(), rgb.height()), bytes(rgb.constBits()), "raw", "RGB",
-                          rgb.bytesPerLine(), 1)
+    rgbx = img.convertToFormat(QImage.Format_RGBX8888)
+    im = Image.frombuffer("RGBX", (rgbx.width(), rgbx.height()), rgbx.constBits(), "raw", "RGBX",
+                          rgbx.bytesPerLine(), 1)
     try:
-        im.save(destino, "JPEG", quality=calidad, subsampling=0, optimize=True, progressive=True)
+        im.save(destino, "JPEG", quality=calidad, subsampling=0, optimize=True)
     except OSError as e:
         raise RuntimeError(f"No se pudo guardar el comprobante en:\n{destino}\n\n{e}")
+    finally:
+        del im   # (suelta la memoria del QImage antes que rgbx)
 
 
 def generar_vista(datos, cfg, lado):

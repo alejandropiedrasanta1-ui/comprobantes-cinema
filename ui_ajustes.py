@@ -1,6 +1,7 @@
 """Pantalla «Ajustes»: menú de secciones a la izquierda y tarjetas agrupadas a la derecha
 (comprobantes, vista previa, apariencia, datos y copias)."""
 import shutil
+import sqlite3
 from datetime import date, datetime
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from qfluentwidgets import (CaptionLabel, FluentIcon as FIF, PushButton, Slider,
 
 import estilo
 import motor
+import registro
 import reservas
 import rutas
 from estilo import Icono, Separador, Tarjeta
@@ -36,6 +38,30 @@ class _HiloResync(QThread):
 
 def aplicar_tema(nombre):
     setTheme(TEMAS.get(nombre, Theme.DARK))
+
+
+def _leer_reservas():
+    """(conectado, enlazados, total de clientes, última revisión de Reservas) en una sola vuelta y con la
+    conexión de lectura de registro (espera poco si Reservas está escribiendo). Lo mismo que
+    reservas.conectado(), enlazados() y ultimo_visto(), que abrían cuatro conexiones cada 3 s."""
+    con = registro._lector()
+    try:
+        ajustes = dict(con.execute("SELECT clave, valor FROM sincronizacion"
+                                   " WHERE clave IN ('conectado', 'reservas_visto')").fetchall())
+    except sqlite3.OperationalError as e:
+        if "no such table" not in str(e):
+            raise
+        ajustes = {}
+    cols = {f[1] for f in con.execute("PRAGMA table_info(clientes)").fetchall()}
+    total = con.execute("SELECT COUNT(*) FROM clientes").fetchall()[0][0]
+    n = con.execute("SELECT COUNT(*) FROM clientes WHERE reserva_id IS NOT NULL"
+                    " AND reserva_id NOT IN ('', 'desligado')").fetchall()[0][0] if "reserva_id" in cols else 0
+    v = ajustes.get("reservas_visto")
+    try:
+        visto = datetime.fromisoformat(v) if v else None
+    except ValueError:
+        visto = None
+    return ajustes.get("conectado", "1") == "1", n, total, visto
 
 
 class _ItemMenu(QWidget):
@@ -323,6 +349,9 @@ class AjustesInterface(QWidget):
         self._t_reservas = QTimer(self)
         self._t_reservas.timeout.connect(self._estado_reservas)
         self._hilo_resync = None
+        self._datos_reservas = None     # (conectado, enlazados, total, visto) de la última lectura
+        self._firma_reservas = None     # fecha/tamaño de historial.db en esa lectura
+        self._vueltas = 0
 
         # Datos
         b_datos = PushButton(FIF.FOLDER, "Abrir carpeta")
@@ -392,26 +421,38 @@ class AjustesInterface(QWidget):
         from qfluentwidgets import isDarkTheme
         tema = self.cfg.get("tema") or ("Oscuro" if isDarkTheme() else "Claro")
         self._marcar_tema(tema)
-        self._estado_reservas()
+        QTimer.singleShot(0, lambda: self.isVisible() and self._estado_reservas())   # después de pintarse
         self._t_reservas.start(3000)
 
     def hideEvent(self, e):
         super().hideEvent(e)
         self._t_reservas.stop()
+        registro.soltar()               # mientras no se ve, historial.db no queda abierto
 
     # ---------- Cinema Reservas ----------
-    def _estado_reservas(self):
-        try:
-            si = reservas.conectado()
-            n, total = reservas.enlazados()
-            visto = reservas.ultimo_visto()
-        except Exception as e:
-            self.l_reservas.setText(f"No se pudo leer el historial: {e}")
-            return
+    def _estado_reservas(self, forzar=False):
+        """El estado de la conexión (cada 3 s mientras se ve). La base se lee solo si cambió el archivo (o cada
+        30 s, por si acaso); si no, se reusa lo leído y solo se actualiza el «revisó hace N s». Si Cinema
+        Reservas tiene la base ocupada, se deja el estado como estaba hasta la próxima vuelta."""
+        self._vueltas += 1
+        fa = registro.firma_archivo()
+        if forzar or self._datos_reservas is None or fa != self._firma_reservas or self._vueltas % 10 == 0:
+            try:
+                self._datos_reservas = _leer_reservas()
+                self._firma_reservas = fa
+            except sqlite3.OperationalError as e:
+                if self._datos_reservas is None or "locked" not in str(e):
+                    self.l_reservas.setText(f"No se pudo leer el historial: {e}")
+                return
+            except Exception as e:
+                self.l_reservas.setText(f"No se pudo leer el historial: {e}")
+                return
+        si, n, total, visto = self._datos_reservas
         self.sw_reservas.blockSignals(True)
         self.sw_reservas.setChecked(si)
         self.sw_reservas.blockSignals(False)
-        abierto = reservas.reservas_abierto()
+        abierto = visto is not None and (datetime.now() - visto).total_seconds() < reservas.VIVO_SEG
+        programa = reservas.ruta_programa()
         if not si:
             txt = "Desconectado: los comprobantes no se pasan a Cinema Reservas"
         elif abierto:
@@ -421,12 +462,13 @@ class AjustesInterface(QWidget):
         elif visto:
             txt = (f"Cinema Reservas está cerrado (última vez {visto:%d/%m %H:%M}). Al abrirlo se pasa todo lo "
                    f"pendiente · {n} de {total} clientes enlazados")
-        elif reservas.ruta_programa():
+        elif programa:
             txt = "Abre Cinema Reservas una vez para enlazar los clientes"
         else:
             txt = "Cinema Reservas no está instalado en este equipo"
-        self.l_reservas.setText(txt)
-        self.b_abrir_reservas.setVisible(not abierto and reservas.ruta_programa() is not None)
+        if self.l_reservas.text() != txt:
+            self.l_reservas.setText(txt)
+        self.b_abrir_reservas.setVisible(not abierto and programa is not None)
         self.b_resync.setEnabled(si and self._hilo_resync is None)
 
     def cambiar_reservas(self, si):
@@ -438,7 +480,7 @@ class AjustesInterface(QWidget):
         aviso(self, "success" if si else "info", "Cinema Reservas",
               "Conectado: los comprobantes y las reservas se pasan solos." if si
               else "Desconectado: ya no se pasan cambios entre los programas.")
-        self._estado_reservas()
+        self._estado_reservas(forzar=True)
 
     def _abrir_reservas(self):
         if reservas.abrir_programa():
@@ -468,7 +510,7 @@ class AjustesInterface(QWidget):
 
     def _resync_fin(self):
         self._hilo_resync = None
-        self._estado_reservas()
+        self._estado_reservas(forzar=True)
 
     # ---------- acciones ----------
     def _abrir_carpeta(self):

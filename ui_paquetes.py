@@ -3,7 +3,7 @@
 El comprobante dibuja la lista de servicios al generarse, así los cambios se ven en el próximo comprobante."""
 import json
 
-from PySide6.QtCore import QPoint, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, QSize, Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 from qfluentwidgets import (Action, BodyLabel, CaptionLabel, ComboBox, FluentIcon as FIF, LineEdit,
                             MessageBoxBase, PrimaryPushButton, PushButton, RoundMenu, SmoothScrollArea,
@@ -153,25 +153,54 @@ class PaquetesInterface(QWidget):
 
         self.precios, self.listas, self.titulos_lista, self.restablecer, self.agregar = {}, {}, {}, {}, {}
         self.filas = {}
-        # Las tarjetas se arman después de abrir la ventana (o al entrar a la página): así el programa abre antes
+        # Las tarjetas se arman de a poco con el programa quieto (lo pide la ventana, ver
+        # app.Ventana._armar_paquetes) o, lo que falte, al entrar a la página: así el programa abre antes y no se
+        # traba (armarla de una vez eran ≈0,3 s con la ventana quieta)
         self.armada = False
-        QTimer.singleShot(400, self._armar)
+        self._pasos = None              # el armado en curso (ver armar_un_paso)
+        self._armando = False
 
     def showEvent(self, e):
         self._armar()
         super().showEvent(e)
 
     def _armar(self):
-        if self.armada:
-            return
-        self.armada = True
+        """Arma lo que falte de la página, de una vez."""
+        while self.armar_un_paso():
+            pass
+
+    def armar_un_paso(self):
+        """Arma un pedazo corto de la página (una tarjeta, o los servicios de un paquete). True si falta más."""
+        if self.armada or self._armando:
+            return False
+        if self._pasos is None:
+            self._pasos = self._armar_por_pasos()
+        self._armando = True
+        try:
+            next(self._pasos)
+            return True
+        except StopIteration:
+            self.armada, self._pasos = True, None
+            return False
+        finally:
+            self._armando = False
+
+    def _armar_por_pasos(self):
         cfg, v = self.cfg, self.v
-        tarjetas = [self._tarjeta(clave) for clave in cfg["paquetes"]]
+        tarjetas = []
+        for clave in cfg["paquetes"]:
+            tarjetas.append(self._tarjeta(clave))
+            yield
         self.rejilla = Rejilla(tarjetas, max_columnas=4, ancho_min=236, espacio=16, validas=(1, 2, 4),
                                misma_altura=True)
         v.addWidget(self.rejilla)
+        yield
 
         # Catálogo de extras
+        extras = []
+        for e in cfg.get("extras", []):
+            extras.append(self._tarjeta_extra(e))
+            yield
         fila = QHBoxLayout()
         fila.setSpacing(10)
         fila.addWidget(Icono("chispa", 20))
@@ -182,8 +211,7 @@ class PaquetesInterface(QWidget):
                             "cliente con «Agregar extra» en Nuevo comprobante (su precio se suma al total).")
         expl.setWordWrap(True)
         v.addWidget(expl)
-        v.addWidget(Rejilla([self._tarjeta_extra(e) for e in cfg.get("extras", [])], max_columnas=4,
-                            ancho_min=200, espacio=12, validas=(1, 2, 4), misma_altura=True))
+        v.addWidget(Rejilla(extras, max_columnas=4, ancho_min=200, espacio=12, validas=(1, 2, 4), misma_altura=True))
 
         nota = Tarjeta(nivel=2, radio=12)
         hn = QHBoxLayout(nota)
@@ -197,6 +225,7 @@ class PaquetesInterface(QWidget):
         v.addWidget(nota)
         v.addStretch(1)
         for clave in cfg["paquetes"]:
+            yield
             self._poner_servicios(clave)
         self._contar_cambios()
 

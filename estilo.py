@@ -5,7 +5,7 @@ from pathlib import Path
 
 import math
 
-from PySide6.QtCore import QEasingCurve, QPointF, QRectF, QSize, Qt, QVariantAnimation, Signal
+from PySide6.QtCore import QAbstractAnimation, QEasingCurve, QPointF, QRectF, QSize, Qt, QVariantAnimation, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QFrame, QLabel, QSizePolicy, QWidget
 from qfluentwidgets import FluentIcon as FIF, isDarkTheme, qconfig
@@ -75,26 +75,48 @@ def mezclar(a, b, t):
 ANIMAR = True
 
 
+class _Animacion(QVariantAnimation):
+    """Una animación de animar() que se reutiliza: cada llamada la reapunta (valores, duración y a quién
+    avisar) en vez de crear otra, que quedaba colgada del widget para siempre (una por cada paso del mouse)."""
+
+    def __init__(self, dueno):
+        super().__init__(dueno)
+        self.al_cambiar = self.al_terminar = None
+        self.valueChanged.connect(self._cambio)
+        self.finished.connect(self._fin)
+
+    def _cambio(self, v):
+        if self.al_cambiar is not None:
+            self.al_cambiar(v)
+
+    def _fin(self):
+        if self.al_terminar is not None:
+            self.al_terminar()
+
+
 def animar(dueno, nombre, inicio, fin, ms, al_cambiar, curva=QEasingCurve.OutCubic, al_terminar=None):
-    """Anima un número de inicio a fin y llama al_cambiar(valor) en cada cuadro. Guarda la animación en
-    dueno.<nombre> (una nueva reemplaza a la anterior). Sin animaciones, salta directo al final."""
-    previa = getattr(dueno, nombre, None)
-    if previa is not None:
-        previa.stop()
+    """Anima un número de inicio a fin y llama al_cambiar(valor) en cada cuadro. La animación vive en
+    dueno.<nombre> (una por widget y nombre: la nueva reemplaza a la anterior, que se detiene). Sin
+    animaciones, salta directo al final."""
+    ani = getattr(dueno, nombre, None)
+    if ani is not None:
+        ani.stop()      # (antes de cambiar a quién avisa: si se detiene justo al final, avisa a la anterior)
     if not ANIMAR or ms <= 0:
         al_cambiar(fin)
         if al_terminar:
             al_terminar()
         return None
-    ani = QVariantAnimation(dueno)
-    ani.setStartValue(float(inicio))
-    ani.setEndValue(float(fin))
+    if not isinstance(ani, _Animacion):
+        ani = _Animacion(dueno)
+        setattr(dueno, nombre, ani)
+    ani.blockSignals(True)          # reapuntarla no debe llamar a nadie con los valores de la vez anterior
     ani.setDuration(ms)
     ani.setEasingCurve(curva)
-    ani.valueChanged.connect(al_cambiar)
-    if al_terminar:
-        ani.finished.connect(al_terminar)
-    setattr(dueno, nombre, ani)
+    ani.setStartValue(float(inicio))
+    ani.setEndValue(float(fin))
+    ani.setCurrentTime(0)
+    ani.blockSignals(False)
+    ani.al_cambiar, ani.al_terminar = al_cambiar, al_terminar
     ani.start()
     return ani
 
@@ -371,6 +393,7 @@ class Cifra(QLabel):
         self.px, self.color = px, color
         self.valor = None
         self.formato = str
+        self._libre = None           # (mínimo, máximo) del tamaño mientras cuenta con el ancho fijo
         self.setFont(fuente_numeros(px, QFont.Bold))
         self._pintar_color()
         qconfig.themeChanged.connect(self._pintar_color)
@@ -385,16 +408,37 @@ class Cifra(QLabel):
             self._pintar_color()
 
     def poner_numero(self, valor, formato=str, ms=380):
-        """Muestra formato(valor) contando desde el número anterior (si no estaba visible, sin contar)."""
+        """Muestra formato(valor) contando desde el número anterior (si no estaba visible, sin contar).
+        Mientras cuenta, el tamaño queda fijo (el del texto más ancho): cambiar el texto en cada cuadro ya no
+        obliga a reacomodar toda la barra; al terminar vuelve a su tamaño normal."""
         self.formato = formato
         anterior = self.valor
         self.valor = valor
         if anterior is None or anterior == valor or not self.isVisible():
+            ani = getattr(self, "_ani", None)
+            if ani is None or ani.state() != QAbstractAnimation.Running:   # (si cuenta, se suelta al terminar)
+                self._soltar()
             self.setText(formato(valor))
             return
         entero = isinstance(valor, int) and isinstance(anterior, int)
+        if ANIMAR and ms > 0:
+            m = self.contentsMargins()
+            extra = m.left() + m.right() + 2 * self.margin() + 2
+            fm = self.fontMetrics()
+            ancho = max(self.width(), *(fm.horizontalAdvance(formato(v)) + extra for v in (anterior, valor)))
+            if self._libre is None:
+                self._libre = (self.minimumSize(), self.maximumSize())
+            self.setFixedSize(ancho, self.height())
         animar(self, "_ani", anterior, valor, ms,
-               lambda v: self.setText(formato(int(round(v)) if entero else v)))
+               lambda v: self.setText(formato(int(round(v)) if entero else v)), al_terminar=self._soltar)
+
+    def _soltar(self):
+        """Vuelve al tamaño normal después de contar (el texto ya es el final)."""
+        if self._libre is not None:
+            minimo, maximo = self._libre
+            self._libre = None
+            self.setMinimumSize(minimo)
+            self.setMaximumSize(maximo)
 
 
 class Separador(QWidget):
