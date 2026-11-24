@@ -1,10 +1,10 @@
 """Pantalla «Ajustes»: menú de secciones a la izquierda y tarjetas agrupadas a la derecha
 (comprobantes, vista previa, apariencia, datos y copias)."""
 import shutil
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import (CaptionLabel, FluentIcon as FIF, PushButton, Slider, SmoothScrollArea,
@@ -12,13 +12,26 @@ from qfluentwidgets import (CaptionLabel, FluentIcon as FIF, PushButton, Slider,
 
 import estilo
 import motor
+import reservas
 import rutas
 from estilo import Icono, Separador, Tarjeta
 from ui_comun import CTRL, Monto, abrir, aviso
 
 TEMAS = {"Oscuro": Theme.DARK, "Claro": Theme.LIGHT, "Automático (como el sistema)": Theme.AUTO}
 SECCIONES = [("comprobantes", "Comprobantes", "recibo"), ("vista", "Movimiento", "chispa"),
-             ("apariencia", "Apariencia", "ajustes"), ("datos", "Datos y copias", "carpeta")]
+             ("apariencia", "Apariencia", "ajustes"), ("reservas", "Cinema Reservas", "calendario"),
+             ("datos", "Datos y copias", "carpeta")]
+
+
+class _HiloResync(QThread):
+    listo = Signal(dict)
+    fallo = Signal(str)
+
+    def run(self):
+        try:
+            self.listo.emit(reservas.resincronizar() or {})
+        except Exception as e:
+            self.fallo.emit(str(e))
 
 
 def aplicar_tema(nombre):
@@ -287,6 +300,30 @@ class AjustesInterface(QWidget):
             _fila("ajustes", "Tema", "Elige cómo se ve la ventana"), temas], separar=False)
         self._marcar_tema(cfg.get("tema", "Oscuro"))
 
+        # Cinema Reservas (sincronización con el programa de reservas)
+        self.sw_reservas = SwitchButton()
+        self.sw_reservas.setOnText("")
+        self.sw_reservas.setOffText("")
+        self.sw_reservas.setChecked(reservas.conectado_rapido())
+        self.sw_reservas.checkedChanged.connect(self.cambiar_reservas)
+        self.b_abrir_reservas = PushButton(FIF.LINK, "Abrir Cinema Reservas")
+        self.b_abrir_reservas.clicked.connect(self._abrir_reservas)
+        self.b_resync = PushButton(FIF.SYNC, "Resincronizar todo")
+        self.b_resync.clicked.connect(self.resincronizar_reservas)
+        f_estado = _fila("personas", "Estado", "Revisando…", self.b_abrir_reservas)
+        self.l_reservas = f_estado.ayuda
+        self._grupo(v, "reservas", "Cinema Reservas", [
+            _fila("calendario", "Conectar con Cinema Reservas",
+                  "Cada comprobante que generes se agrega solo a Cinema Reservas (con su imagen), y cada reserva "
+                  "nueva de Cinema Reservas aparece aquí en Clientes", self.sw_reservas),
+            f_estado,
+            _fila("recibo", "Resincronizar todo",
+                  "Vuelve a pasar todos los clientes, pagos e imágenes en los dos sentidos (lo borrado en un solo "
+                  "programa se vuelve a crear)", self.b_resync)])
+        self._t_reservas = QTimer(self)
+        self._t_reservas.timeout.connect(self._estado_reservas)
+        self._hilo_resync = None
+
         # Datos
         b_datos = PushButton(FIF.FOLDER, "Abrir carpeta")
         b_datos.clicked.connect(lambda: abrir(rutas.BASE_DATOS.parent))
@@ -355,6 +392,83 @@ class AjustesInterface(QWidget):
         from qfluentwidgets import isDarkTheme
         tema = self.cfg.get("tema") or ("Oscuro" if isDarkTheme() else "Claro")
         self._marcar_tema(tema)
+        self._estado_reservas()
+        self._t_reservas.start(3000)
+
+    def hideEvent(self, e):
+        super().hideEvent(e)
+        self._t_reservas.stop()
+
+    # ---------- Cinema Reservas ----------
+    def _estado_reservas(self):
+        try:
+            si = reservas.conectado()
+            n, total = reservas.enlazados()
+            visto = reservas.ultimo_visto()
+        except Exception as e:
+            self.l_reservas.setText(f"No se pudo leer el historial: {e}")
+            return
+        self.sw_reservas.blockSignals(True)
+        self.sw_reservas.setChecked(si)
+        self.sw_reservas.blockSignals(False)
+        abierto = reservas.reservas_abierto()
+        if not si:
+            txt = "Desconectado: los comprobantes no se pasan a Cinema Reservas"
+        elif abierto:
+            seg = max(int((datetime.now() - visto).total_seconds()), 0)
+            cuando = f"revisó hace {seg} s" if seg < 90 else f"revisó a las {visto:%H:%M}"
+            txt = f"● Cinema Reservas abierto y conectado · {n} de {total} clientes enlazados · {cuando}"
+        elif visto:
+            txt = (f"Cinema Reservas está cerrado (última vez {visto:%d/%m %H:%M}). Al abrirlo se pasa todo lo "
+                   f"pendiente · {n} de {total} clientes enlazados")
+        elif reservas.ruta_programa():
+            txt = "Abre Cinema Reservas una vez para enlazar los clientes"
+        else:
+            txt = "Cinema Reservas no está instalado en este equipo"
+        self.l_reservas.setText(txt)
+        self.b_abrir_reservas.setVisible(not abierto and reservas.ruta_programa() is not None)
+        self.b_resync.setEnabled(si and self._hilo_resync is None)
+
+    def cambiar_reservas(self, si):
+        try:
+            reservas.poner_conectado(si)
+        except Exception as e:
+            aviso(self, "error", "Cinema Reservas", f"No se pudo guardar: {e}", 6000)
+            return
+        aviso(self, "success" if si else "info", "Cinema Reservas",
+              "Conectado: los comprobantes y las reservas se pasan solos." if si
+              else "Desconectado: ya no se pasan cambios entre los programas.")
+        self._estado_reservas()
+
+    def _abrir_reservas(self):
+        if reservas.abrir_programa():
+            aviso(self, "info", "Cinema Reservas", "Abriendo… en unos segundos queda conectado.")
+        else:
+            aviso(self, "warning", "Cinema Reservas", "No se encontró el programa en este equipo.")
+
+    def resincronizar_reservas(self):
+        if not reservas.reservas_abierto():
+            aviso(self, "warning", "Cinema Reservas está cerrado",
+                  "Ábrelo para resincronizar (al abrirlo también se pasa todo lo pendiente).", 6000)
+            return
+        self.b_resync.setEnabled(False)
+        self.l_reservas.setText("Resincronizando todo…")
+        self._hilo_resync = _HiloResync(self)
+        self._hilo_resync.listo.connect(self._resync_listo)
+        self._hilo_resync.fallo.connect(self._resync_fallo)
+        self._hilo_resync.finished.connect(self._resync_fin)
+        self._hilo_resync.start()
+
+    def _resync_listo(self, r):
+        aviso(self, "success", "Resincronizado",
+              f"{r.get('hechos', 0)} cambio(s) · {r.get('enlazados', 0)} clientes enlazados con Cinema Reservas.", 6000)
+
+    def _resync_fallo(self, e):
+        aviso(self, "error", "No se pudo resincronizar", f"¿Está abierto Cinema Reservas? ({e})", 8000)
+
+    def _resync_fin(self):
+        self._hilo_resync = None
+        self._estado_reservas()
 
     # ---------- acciones ----------
     def _abrir_carpeta(self):

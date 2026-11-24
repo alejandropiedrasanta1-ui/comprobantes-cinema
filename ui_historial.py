@@ -591,6 +591,29 @@ class HistorialInterface(QWidget):
         super().showEvent(e)
         self.refrescar()
         QTimer.singleShot(0, self._columnas)
+        if not hasattr(self, "_t_vigia"):
+            # Cinema Reservas puede agregar o cambiar clientes mientras esta pantalla está abierta
+            self._t_vigia = QTimer(self)
+            self._t_vigia.timeout.connect(self._vigilar)
+        self._t_vigia.start(3000)
+
+    def hideEvent(self, e):
+        super().hideEvent(e)
+        if hasattr(self, "_t_vigia"):
+            self._t_vigia.stop()
+
+    def _vigilar(self):
+        try:
+            f = registro.firma()
+        except Exception:
+            return
+        if f == getattr(self, "_firma", None):
+            return
+        ocupado = (getattr(self.zona, "ruta", None) or self.buscar.hasFocus() or self.monto.hasFocus()
+                   or self.fecha.hasFocus())
+        if ocupado:                     # no borrar un abono a medio hacer: se refresca después
+            return
+        self.refrescar()
 
     def _series(self, todos):
         """Datos de los mini gráficos: saldo por mes del evento (6 meses), días con evento este mes y
@@ -616,6 +639,10 @@ class HistorialInterface(QWidget):
         return cobrar, puntos, [cuenta[m] for m in atras]
 
     def refrescar(self):
+        try:
+            self._firma = registro.firma()
+        except Exception:
+            self._firma = None
         r = registro.resumen()
         todos = registro.clientes("")
         cobrar, puntos, comprobantes = self._series(todos)
@@ -708,7 +735,8 @@ class HistorialInterface(QWidget):
             it = QListWidgetItem()
             it.setData(Qt.UserRole, comprobante)
             it.setData(DATOS, (date.fromisoformat(fecha), concepto, monto, i == 0, i == len(pagos) - 1))
-            it.setToolTip("Doble clic para abrir el comprobante")
+            it.setToolTip("Doble clic para abrir el comprobante" if comprobante
+                          else "Pago registrado en Cinema Reservas (sin imagen de comprobante)")
             self.lista.addItem(it)
         if self.lista.count():
             self.lista.setCurrentRow(self.lista.count() - 1)
@@ -730,6 +758,8 @@ class HistorialInterface(QWidget):
         ruta = self._pago_actual()
         if ruta and Path(ruta).exists():
             abrir(ruta)
+        elif not ruta:
+            aviso(self, "info", "Sin imagen", "Este pago se registró en Cinema Reservas: no tiene comprobante generado.")
         else:
             aviso(self, "warning", "No encontrado", "Ese comprobante se movió o se borró de la carpeta.")
 

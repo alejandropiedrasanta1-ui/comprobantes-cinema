@@ -66,6 +66,24 @@ def _conexion():
     return con
 
 
+def _avisar_reservas():
+    """Cinema Reservas copia en seguida el cambio (si está conectado y abierto)."""
+    try:
+        import reservas
+        reservas.avisar()
+    except Exception:
+        pass
+
+
+def firma():
+    """Cambia cuando cambia cualquier cliente o pago (también si lo cambió Cinema Reservas)."""
+    with closing(_conexion()) as con:
+        return (con.execute("SELECT COUNT(*), COALESCE(MAX(id),0), TOTAL(total), GROUP_CONCAT(festejado || '|' ||"
+                            " COALESCE(telefono,'') || '|' || COALESCE(lugar,'') || '|' || fecha_evento || '|' ||"
+                            " COALESCE(paquete,'') || '|' || COALESCE(evento,''), ';') FROM clientes").fetchone(),
+                con.execute("SELECT COUNT(*), COALESCE(MAX(id),0), TOTAL(monto) FROM pagos").fetchone())
+
+
 def _json(servicios):
     return json.dumps(servicios, ensure_ascii=False) if servicios else None
 
@@ -78,13 +96,15 @@ def nuevo_cliente(festejado, telefono, evento, paquete, lugar, fecha_evento: dat
             (festejado.strip(), telefono.strip(), evento, paquete, lugar.strip(),
              fecha_evento.isoformat(), float(total), datetime.now().isoformat(timespec="seconds"),
              _json(servicios)))
-        return cur.lastrowid
+    _avisar_reservas()
+    return cur.lastrowid
 
 
 def agregar_pago(cliente_id, fecha: date, monto, concepto, comprobante):
     with closing(_conexion()) as con, con:
         con.execute("INSERT INTO pagos(cliente_id, fecha, monto, concepto, comprobante) VALUES (?,?,?,?,?)",
                     (cliente_id, fecha.isoformat(), float(monto), concepto, str(comprobante)))
+    _avisar_reservas()
 
 
 def corregir_reserva(cliente_id, festejado, telefono, evento, paquete, lugar, fecha_evento: date, total,
@@ -104,11 +124,13 @@ def corregir_reserva(cliente_id, festejado, telefono, evento, paquete, lugar, fe
         else:
             con.execute("INSERT INTO pagos(cliente_id, fecha, monto, concepto, comprobante) VALUES (?,?,?,?,?)",
                         (cliente_id, fecha_pago.isoformat(), float(monto), concepto, str(comprobante)))
+    _avisar_reservas()
 
 
 def eliminar_cliente(cliente_id):
     with closing(_conexion()) as con, con:
         con.execute("DELETE FROM clientes WHERE id = ?", (cliente_id,))
+    _avisar_reservas()
 
 
 def _fila_a_cliente(f):
