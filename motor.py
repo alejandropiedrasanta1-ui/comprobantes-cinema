@@ -200,12 +200,23 @@ def _captura(ruta):
         return _ultima_captura[1]
 
 
-def dibujar(datos, cfg=None, lado=None):
-    """El comprobante como QImage (lado: alto en px para la vista en vivo; sin él, tamaño real)."""
+# Tamaño del JPG (Ajustes › «Tamaño del comprobante»): escala sobre la hoja de 2480 × 3508.
+#   normal: 2480 × 3508 (A4 a 300 ppp: nítido en WhatsApp y al imprimir, ≈1 MB, se guarda y envía rápido)
+#   maximo: 4960 × 7016 (A4 a 600 ppp, ≈2,5 MB)
+TAMANOS = {"normal": 1.0, "maximo": 2.0}
+
+
+def escala_salida(cfg):
+    return TAMANOS.get((cfg or {}).get("tamano_comprobante", "normal"), 1.0)
+
+
+def dibujar(datos, cfg=None, lado=None, escala=None):
+    """El comprobante como QImage (lado: alto en px para la vista en vivo; sin él, el tamaño elegido)."""
     cfg = cfg or cargar_config()
     textos, evento, completo, _ = _textos(datos, cfg)
     captura = _captura(datos["captura"]) if datos.get("captura") else None
-    return dibujo.dibujar(textos, servicios(cfg, datos), captura, evento, completo, lado)
+    return dibujo.dibujar(textos, servicios(cfg, datos), captura, evento, completo, lado,
+                          escala or escala_salida(cfg))
 
 
 def generar(datos, cfg=None, destino=None, calidad=None, lado=None):
@@ -240,7 +251,7 @@ def generar_imagen(datos, cfg=None, destino=None, calidad=None, lado=None):
 
 
 CALIDAD_POR_DEFECTO = 85
-CALIDAD_MAX = 90   # el comprobante sale al doble de resolución: más calidad no se nota y solo pesa
+CALIDAD_MAX = 90   # más calidad no se nota en el comprobante y solo pesa
 
 
 def guardar_jpg(img, destino, calidad=CALIDAD_POR_DEFECTO):

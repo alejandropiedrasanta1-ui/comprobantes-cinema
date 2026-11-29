@@ -8,18 +8,20 @@ from pathlib import Path
 from PySide6.QtCore import QPointF, QRectF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QVBoxLayout, QWidget
-from qfluentwidgets import (CaptionLabel, FluentIcon as FIF, PushButton, Slider, SmoothScrollArea,
+from qfluentwidgets import (CaptionLabel, ComboBox, FluentIcon as FIF, PushButton, Slider, SmoothScrollArea,
                             StrongBodyLabel, SwitchButton, Theme, TitleLabel, setTheme)
 
 import estilo
 import motor
 import registro
 import reservas
+import respaldo
 import rutas
 from estilo import Icono, Separador, Tarjeta
 from ui_comun import CTRL, Monto, abrir, aviso
 
 TEMAS = {"Oscuro": Theme.DARK, "Claro": Theme.LIGHT, "Automático (como el sistema)": Theme.AUTO}
+TAMANOS = [("normal", "Normal · 2480 × 3508 (recomendado)"), ("maximo", "Máximo · 4960 × 7016")]
 SECCIONES = [("comprobantes", "Comprobantes", "recibo"), ("vista", "Movimiento", "chispa"),
              ("apariencia", "Apariencia", "ajustes"), ("reservas", "Cinema Reservas", "calendario"),
              ("datos", "Datos y copias", "carpeta")]
@@ -291,12 +293,22 @@ class AjustesInterface(QWidget):
         self.abrir_carpeta.setOffText("")
         self.abrir_carpeta.setChecked(bool(cfg.get("abrir_carpeta", True)))
         self.abrir_carpeta.checkedChanged.connect(self.cambiar_abrir_carpeta)
+        self.tamano = ComboBox()
+        for clave, texto in TAMANOS:
+            self.tamano.addItem(texto, userData=clave)
+        actual = cfg.get("tamano_comprobante", "normal")
+        self.tamano.setCurrentIndex(next((i for i, (c, _) in enumerate(TAMANOS) if c == actual), 0))
+        self.tamano.setFixedWidth(310)
+        self.tamano.currentIndexChanged.connect(self.cambiar_tamano)
         self._grupo(v, "comprobantes", "Comprobantes", [
             f_carpeta,
             _fila("carpeta", "Abrir la carpeta al terminar",
                   "Al generar un comprobante se abre su carpeta con el archivo marcado", self.abrir_carpeta),
             _fila("recibo", "Reserva por defecto", "Monto que se sugiere al crear un comprobante", self.reserva),
-            _fila("galeria", "Calidad del JPG", "Más alto = más nítido y más pesado (85 recomendado: el comprobante ya sale al doble de resolución)",
+            _fila("galeria", "Tamaño del comprobante",
+                  "Normal: nítido en WhatsApp y al imprimir (A4 a 300 ppp), pesa cerca de 1 MB y se envía rápido."
+                  "Máximo: el doble de resolución, unos 2,5 MB", self.tamano),
+            _fila("galeria", "Calidad del JPG", "Más alto = más nítido y más pesado (85 recomendado)",
                   self.calidad, self.l_calidad)])
 
         # Vista previa
@@ -358,7 +370,17 @@ class AjustesInterface(QWidget):
         b_datos.clicked.connect(lambda: abrir(rutas.BASE_DATOS.parent))
         b_exportar = PushButton(FIF.SAVE, "Exportar…")
         b_exportar.clicked.connect(self.exportar_copia)
+        self.b_respaldo_abrir = PushButton(FIF.FOLDER, "Abrir")
+        self.b_respaldo_abrir.clicked.connect(lambda: abrir(respaldo.carpeta(self.cfg)))
+        self.b_respaldo = PushButton("Elegir carpeta…")
+        self.b_respaldo.clicked.connect(self.elegir_respaldo)
+        self.b_respaldo_quitar = PushButton("Desactivar")
+        self.b_respaldo_quitar.clicked.connect(self.quitar_respaldo)
+        self.f_respaldo = _fila("carpeta", "Respaldo automático", "", self.b_respaldo_abrir, self.b_respaldo,
+                                self.b_respaldo_quitar)
+        self._poner_respaldo()
         self._grupo(v, "datos", "Datos y copias", [
+            self.f_respaldo,
             _fila("personas", "Historial de clientes", str(rutas.BASE_DATOS), b_datos),
             _fila("carpeta", "Copia de seguridad de clientes",
                   "Guarda una copia del historial (clientes y pagos) donde quieras", b_exportar)])
@@ -536,6 +558,44 @@ class AjustesInterface(QWidget):
         motor.guardar_preferencia("calidad_jpg", self.calidad.value())
         aviso(self, "success", "Calidad del JPG", f"Los próximos comprobantes se guardarán con calidad "
                                                  f"{self.calidad.value()}.")
+
+    def cambiar_tamano(self, i):
+        clave = TAMANOS[i][0]
+        self.cfg["tamano_comprobante"] = clave
+        motor.guardar_preferencia("tamano_comprobante", clave)
+
+    # ---- respaldo automático ----
+    def _poner_respaldo(self):
+        c = respaldo.carpeta(self.cfg)
+        if c:
+            self.f_respaldo.ayuda.setText(f"Cada comprobante y el historial se copian solos a:\n{c}")
+        else:
+            self.f_respaldo.ayuda.setText("Desactivado. Elige una carpeta en otro disco, una memoria USB o "
+                                          "Google Drive/OneDrive: si formateas la computadora no se pierde nada")
+        self.b_respaldo_abrir.setVisible(bool(c))
+        self.b_respaldo_quitar.setVisible(bool(c))
+        self.b_respaldo.setText("Cambiar…" if c else "Elegir carpeta…")
+
+    def elegir_respaldo(self):
+        carpeta = QFileDialog.getExistingDirectory(self, "Carpeta para el respaldo automático",
+                                                   self.cfg.get("carpeta_respaldo") or str(Path.home()))
+        if not carpeta:
+            return
+        self.cfg["carpeta_respaldo"] = carpeta
+        motor.guardar_preferencia("carpeta_respaldo", carpeta)
+        self._poner_respaldo()
+        n, error = respaldo.todo(self.cfg, self.cfg["carpeta_salida"])     # lo que ya existe, de una vez
+        if error:
+            aviso(self, "error", "Respaldo", error, 9000)
+        else:
+            aviso(self, "success", "Respaldo automático activado",
+                  f"Se copiaron {n} comprobantes y el historial. Desde ahora se copian solos.", 7000)
+
+    def quitar_respaldo(self):
+        self.cfg["carpeta_respaldo"] = ""
+        motor.guardar_preferencia("carpeta_respaldo", "")
+        self._poner_respaldo()
+        aviso(self, "info", "Respaldo automático desactivado", "Lo ya copiado sigue en su carpeta.")
 
     def cambiar_abrir_carpeta(self, si):
         self.cfg["abrir_carpeta"] = si

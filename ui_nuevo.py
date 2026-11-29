@@ -24,6 +24,7 @@ import estilo
 import motor
 from lista import MAX_SERVICIOS
 import registro
+import respaldo
 from estilo import Atajo, Cifra, Pildora
 from ui_comun import (CTRL, NOMBRES_PAQUETE, Anillo, Bloque, CampoFecha, Monto, Pasos, Rejilla, TarjetaPaquete, Trabajo,
                       ZonaCaptura,
@@ -874,7 +875,9 @@ class NuevoInterface(QWidget):
         self.compacto = None
         self.viendo_vista = False
         self.apretado = False       # ventana baja: formulario con menos aire para que quepa sin scroll
-        self._alto_normal = 0
+        self.plegado = False        # ventana aún más baja: solo la sección en uso abierta
+        self._alto_normal = self._alto_apretado = 0
+        self._activo = None
 
         raiz = QVBoxLayout(self)
         raiz.setContentsMargins(0, 0, 0, 0)
@@ -1157,9 +1160,13 @@ class NuevoInterface(QWidget):
 
     # ================= Bloques y estado =================
     def abrir_bloque(self, bloque):
-        """Las secciones están siempre abiertas: se resalta la pedida y se lleva a la vista."""
+        """Se resalta la sección pedida y se lleva a la vista (en ventanas muy bajas, además, es la única
+        abierta: las otras quedan plegadas)."""
+        self._activo = bloque
         for b in self.bloques:
             b.abrir(b is bloque)
+        if self.plegado:
+            self._revisar_alto()      # la pedida queda abierta; se vuelve a ver cuáles caben
         QTimer.singleShot(0, lambda: self.scroll_form.ensureWidgetVisible(bloque, 0, 16))
         if bloque is self.b1:
             self.festejado.setFocus()
@@ -1582,18 +1589,47 @@ class NuevoInterface(QWidget):
 
     # ================= Tamaño de la ventana =================
     def _revisar_alto(self):
-        """Todo el formulario debe verse sin desplazarse. Si no cabe en el alto de la ventana se aprieta
-        (sin pasos ni fila de servicios, que ya muestran las píldoras y la vista previa; captura en un
-        renglón); cuando vuelve a sobrar lugar, regresa a lo normal."""
+        """Todo el formulario debe verse sin desplazarse. Si no cabe en el alto de la ventana:
+        1) se aprieta (sin pasos ni fila de servicios, que ya muestran las píldoras y la vista previa;
+           captura en un renglón);
+        2) si aun así no cabe (laptops, ventana chica), se pliegan las secciones que no se están usando:
+           queda su cabecera con el resumen y un clic las abre.
+        Cuando vuelve a sobrar lugar, regresa paso a paso a lo normal."""
         if not self.scroll_form.isVisible():
             return
-        sb = self.scroll_form.verticalScrollBar()
         alto = self.scroll_form.viewport().height()
-        if not self.apretado and sb.maximum() > 0:
-            self._alto_normal = alto + sb.maximum()
-            self._apretar(True)
-        elif self.apretado and alto >= self._alto_normal + 8:
-            self._apretar(False)
+        # Se prueba cada modo (de más cómodo a más apretado) midiendo lo que pide el formulario a este ancho;
+        # todo pasa antes de repintar, así que no parpadea.
+        self._plegar(False)
+        for apretar in (False, True):
+            if self.apretado != apretar:
+                self._apretar(apretar)
+            if self._alto_formulario() <= alto:
+                return
+        # Aún no cabe: se pliegan de a una las secciones que no se están usando (primero las ya listas;
+        # el paquete antes que el cliente), solo hasta que quepa.
+        self.plegado = True
+        orden = [b for b in (self.b2, self.b1, self.b3) if b is not self._activo]
+        for b in sorted(orden, key=lambda b: not b.completo):
+            b.plegar(True)
+            if self._alto_formulario() <= alto:
+                break
+
+    def _alto_formulario(self):
+        cont = self.scroll_form.widget()
+        lay = cont.layout()
+        lay.invalidate()
+        lay.activate()
+        if lay.hasHeightForWidth():
+            return lay.totalHeightForWidth(self.scroll_form.viewport().width())
+        return lay.totalSizeHint().height()
+
+    def _plegar(self, si):
+        self.plegado = si
+        for b in self.bloques:
+            b.plegar(si and b is not self._activo)
+        if not si:
+            self.plegado = False
 
     def _apretar(self, si):
         self.apretado = si
@@ -1686,8 +1722,14 @@ class NuevoInterface(QWidget):
             aviso(self, "warning", "Teléfono", "Revisa el teléfono del cliente (8 dígitos).")
 
     def pegar(self):
-        self.abrir_bloque(self.b3)
+        self.preparar_soltar()
         self.zona.pegar()
+
+    def preparar_soltar(self):
+        """Deja a la vista el recuadro de la captura (para pegar o soltar una imagen)."""
+        if self.compacto and self.viendo_vista:
+            self._ver_vista(False)
+        self.abrir_bloque(self.b3)
 
     def limpiar(self):
         self.festejado.clear()
@@ -1756,6 +1798,9 @@ class NuevoInterface(QWidget):
                                                      servicios=d.get("servicios"))
             registro.agregar_pago(self.cliente_id, d["fecha_comprobante"], d["monto"], concepto, ruta)
         self.registrado.emit()
+        error_respaldo = respaldo.guardar(self.cfg, ruta)
+        if error_respaldo:
+            QTimer.singleShot(1500, lambda: aviso(self, "warning", "Respaldo", error_respaldo, 9000))
         self.ultimo = ruta
         self.sin_generar = False
         self._botones_resultado()

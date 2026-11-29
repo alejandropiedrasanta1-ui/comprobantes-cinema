@@ -61,6 +61,8 @@ DÓNDE QUEDA CADA COSA
                            (se puede cambiar con «Cambiar carpeta…»)
   Preferencias:            Windows: %APPDATA%\Comprobantes Cinema Productions\config.json
                            Mac: ~/Library/Application Support/Comprobantes Cinema Productions/config.json
+  Respaldo automático:     la carpeta elegida en Ajustes > Datos y copias (en esta PC:
+                           PROGRAMA\RESPALDO, con GUARDAR/RESTAURAR .bat)
   Precios y servicios de cada paquete: PROGRAMA\config_default.json
   Si cambias los servicios, ejecuta  python crear_plantillas.py  (en PROGRAMA)
   y vuelve a crear el instalador.

@@ -7,9 +7,11 @@ from PySide6.QtWidgets import QApplication, QLineEdit
 from qfluentwidgets import (FluentIcon as FIF, FluentTranslator, MSFluentWindow,
                             NavigationItemPosition, NavigationWidget, setFontFamilies, setThemeColor)
 
+import arrastre
 import dibujo
 import estilo
 import motor
+import respaldo
 import rutas
 from ui_ajustes import AjustesInterface, aplicar_tema
 from ui_historial import HistorialInterface
@@ -85,6 +87,7 @@ class Ventana(MSFluentWindow):
         for tecla in ("Ctrl+Return", "Ctrl+Enter"):
             QShortcut(QKeySequence(tecla), self, activated=self._generar)
 
+        self.setAcceptDrops(True)      # la captura se puede soltar en cualquier parte de la ventana
         self.ajustar_a_pantalla()
         QTimer.singleShot(0, lambda: self.nuevo._render_vista())   # la primera vista, apenas se ve la ventana
         QTimer.singleShot(1500, self._armar_paquetes)              # «Paquetes», cuando el programa esté quieto
@@ -124,6 +127,47 @@ class Ventana(MSFluentWindow):
         super().showEvent(e)
         if ES_MAC:   # a veces macOS los esconde al mostrar la ventana: se vuelven a poner
             QTimer.singleShot(150, lambda: self.setSystemTitleBarButtonVisible(True))
+
+    # ---------- soltar la captura en cualquier parte de la ventana ----------
+    def zona_para_soltar(self, preparar=False):
+        """El recuadro donde va una captura soltada en la ventana: el de «Nuevo», o el del abono si en
+        «Clientes» hay un cliente con saldo. preparar: lo deja a la vista (abre «Pago y captura»)."""
+        actual = self.stackedWidget.currentWidget()
+        if actual is self.nuevo:
+            if preparar:
+                self.nuevo.preparar_soltar()
+            return self.nuevo.zona
+        h = self.historial
+        if actual is h and h.actual and h.actual.saldo > 0:
+            if preparar and h.compacto:
+                h._ver_detalle(True)
+            return h.zona
+        return None
+
+    # Arrastre normal de Qt (Mac). En Windows lo recibe arrastre.activar() con OLE.
+    def dragEnterEvent(self, e):
+        zona = self.zona_para_soltar(preparar=True) if arrastre.mime_util(e.mimeData()) else None
+        self._zona_arrastre = zona
+        if zona is not None:
+            zona._arrastre(True)
+            e.acceptProposedAction()
+
+    def dragMoveEvent(self, e):
+        if getattr(self, "_zona_arrastre", None) is not None:
+            e.acceptProposedAction()
+
+    def dragLeaveEvent(self, e):
+        if getattr(self, "_zona_arrastre", None) is not None:
+            self._zona_arrastre._arrastre(False)
+        self._zona_arrastre = None
+
+    def dropEvent(self, e):
+        zona, self._zona_arrastre = getattr(self, "_zona_arrastre", None), None
+        if zona is None:
+            return
+        zona._arrastre(False)
+        e.acceptProposedAction()
+        arrastre.entregar(zona, *arrastre.imagen_de_mime(e.mimeData()))
 
     def _nuevo(self):
         self.switchTo(self.nuevo)
@@ -176,6 +220,8 @@ def main():
     setThemeColor(QColor(COLOR_MARCA))
     ventana = Ventana(cfg)
     ventana.show()
+    arrastre.activar(ventana)      # Windows: arrastrar desde WhatsApp Web (ver arrastre.py)
+    respaldo.guardar(cfg)          # el historial al día en la carpeta de respaldo (si hay una elegida)
     try:  # cierra la pantalla de carga de la versión portable
         import pyi_splash
         pyi_splash.close()

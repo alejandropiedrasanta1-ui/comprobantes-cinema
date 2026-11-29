@@ -5,7 +5,7 @@ from datetime import date
 from pathlib import Path
 
 from PySide6.QtCore import QDate, QEasingCurve, QPointF, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QImageReader, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QBoxLayout, QGraphicsOpacityEffect, QHBoxLayout, QHeaderView,
                                QLabel, QListWidgetItem, QStyle, QStyledItemDelegate, QTableWidgetItem, QVBoxLayout,
                                QWidget)
@@ -17,6 +17,7 @@ from qfluentwidgets import (CaptionLabel, FlowLayout, FluentIcon as FIF,
 import estilo
 import motor
 import registro
+import respaldo
 import rutas
 from estilo import Cifra, Icono, Pildora, Separador, Tarjeta
 from ui_comun import (CTRL, COLOR_ESTADO, COLOR_PAQUETE, Anillo, Avatar, BarraPago, CampoFecha, Kpi, Monto,
@@ -305,6 +306,64 @@ class _Ilustracion(QWidget):
         p.end()
 
 
+class _MiniComprobante(QWidget):
+    """Miniatura del comprobante del pago elegido (clic: abrirlo). Se decodifica ya reducido (rápido)."""
+    clicked = Signal()
+    ALTO = 210
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(self.ALTO)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip("Clic para abrir el comprobante")
+        self.ruta = None
+        self.pm = None
+
+    def poner(self, ruta):
+        existe = bool(ruta) and Path(ruta).is_file()
+        if not existe:
+            self.ruta, self.pm = None, None
+            self.hide()
+            return
+        if ruta != self.ruta:
+            dpr = self.devicePixelRatioF() or 1.0
+            lector = QImageReader(str(ruta))
+            tam = lector.size()
+            alto = int((self.ALTO - 8) * dpr)
+            if tam.isValid() and tam.height() > alto:
+                lector.setScaledSize(tam.scaled(10_000, alto, Qt.KeepAspectRatio))
+            img = lector.read()
+            self.pm = QPixmap.fromImage(img) if not img.isNull() else None
+            if self.pm:
+                self.pm.setDevicePixelRatio(dpr)
+            self.ruta = ruta
+        self.setVisible(self.pm is not None)
+        self.update()
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.clicked.emit()
+
+    def paintEvent(self, e):
+        if not self.pm:
+            return
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        dpr = self.pm.devicePixelRatio()
+        w, h = self.pm.width() / dpr, self.pm.height() / dpr
+        caja = QRectF((self.width() - w) / 2, (self.height() - h) / 2, w, h)
+        camino = QPainterPath()
+        camino.addRoundedRect(caja, 8, 8)
+        p.save()
+        p.setClipPath(camino)
+        p.drawPixmap(caja, self.pm, QRectF(self.pm.rect()))
+        p.restore()
+        p.setPen(QPen(estilo.c("borde2"), 1))
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(caja.adjusted(0.5, 0.5, -0.5, -0.5), 8, 8)
+        p.end()
+
+
 class HistorialInterface(QWidget):
     pedir_nuevo = Signal()
 
@@ -509,6 +568,11 @@ class HistorialInterface(QWidget):
         self.lista.setFixedHeight(56)                  # se ajusta a la cantidad de pagos (hasta 3 a la vista)
         self.lista.itemDoubleClicked.connect(lambda it: abrir(it.data(Qt.UserRole)))
         p.addWidget(self.lista)
+        self.mini = _MiniComprobante()
+        self.mini.clicked.connect(self._abrir_pago)
+        self.mini.hide()
+        self.lista.currentRowChanged.connect(lambda _: self.mini.poner(self._pago_actual()))
+        p.addWidget(self.mini)
         self.b_ver = PushButton(FIF.VIEW, "Ver")
         self.b_ver.setToolTip("Abrir el comprobante elegido")
         self.b_ver.clicked.connect(self._abrir_pago)
@@ -770,6 +834,7 @@ class HistorialInterface(QWidget):
         if not hay:
             self.d_nombre.setText("Selecciona un cliente")
             self.lista.clear()
+            self.mini.poner(None)
             self.caja_abono.setVisible(False)
             self.t_abono.setVisible(False)
             self.pagado_ok.setVisible(False)
@@ -811,6 +876,7 @@ class HistorialInterface(QWidget):
             self.lista.addItem(it)
         if self.lista.count():
             self.lista.setCurrentRow(self.lista.count() - 1)
+        self.mini.poner(self._pago_actual())
         self.lista.setFixedHeight(min(3, max(1, self.lista.count())) * 50 + 6)   # el alto justo (hasta 3 a la vista)
 
     def _pago_actual(self):
@@ -885,6 +951,9 @@ class HistorialInterface(QWidget):
         d = self.datos
         registro.agregar_pago(self.actual.id, d["fecha_comprobante"], d["monto"],
                               motor.CONCEPTOS[d["concepto"]].title(), ruta)
+        error_respaldo = respaldo.guardar(self.cfg, ruta)
+        if error_respaldo:
+            QTimer.singleShot(1500, lambda: aviso(self, "warning", "Respaldo", error_respaldo, 9000))
         hilo = self.trabajo             # la mitad para copiar ya viene hecha del hilo (sin volver a leer el JPG)
         mitad = hilo.mitad if hilo else None
         if hilo:
@@ -911,5 +980,6 @@ class HistorialInterface(QWidget):
         caja.cancelButton.setText("Cancelar")
         if caja.exec():
             registro.eliminar_cliente(c.id)
+            respaldo.guardar(self.cfg)
             self.actual = None
             self.refrescar()

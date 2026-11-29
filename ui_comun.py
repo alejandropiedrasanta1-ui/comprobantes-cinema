@@ -21,6 +21,7 @@ from qfluentwidgets import (BodyLabel, CaptionLabel, FluentIcon as FIF, Flyout, 
 from qfluentwidgets.components.date_time.fast_calendar_view import FastCalendarView
 from qfluentwidgets.components.widgets.line_edit import LineEditButton
 
+import arrastre
 import estilo
 import motor
 from estilo import Cifra, Icono, Pildora, Tarjeta
@@ -309,7 +310,7 @@ class ZonaCaptura(QWidget):
             f.setWeight(QFont.DemiBold)
             p.setFont(f)
             p.setPen(QColor(estilo.ROJO_CLARO))
-            p.drawText(r, Qt.AlignCenter, "Suelta la imagen aquí")
+            p.drawText(r, Qt.AlignCenter, "Suelta la captura del pago")
             p.end()
             return
         if self.ruta and self._mini:
@@ -369,7 +370,7 @@ class ZonaCaptura(QWidget):
             f.setWeight(QFont.DemiBold)
             p.setFont(f)
             titulo = "Falta la captura del pago" if self.error else "Arrastra la captura del pago"
-            ayuda = f"  ·  clic para buscarla · {CTRL}V para pegarla"
+            ayuda = f"  ·  también desde WhatsApp Web · clic para buscarla · {CTRL}V"
             ancho_t = p.fontMetrics().horizontalAdvance(titulo)
             g = QFont(f)
             g.setPixelSize(12)
@@ -402,7 +403,9 @@ class ZonaCaptura(QWidget):
             p.setFont(f)
             p.setPen(estilo.c("texto3"))
             p.drawText(QRectF(r.left() + 8, arriba + lado + 24, r.width() - 16, 18), Qt.AlignCenter,
-                       f"o haz clic para buscarla · {CTRL}V para pegarla")
+                       p.fontMetrics().elidedText(
+                           f"también desde WhatsApp Web · o haz clic para buscarla · {CTRL}V para pegarla",
+                           Qt.ElideRight, int(r.width() - 16)))
         p.end()
 
     def mousePressEvent(self, e):
@@ -415,17 +418,23 @@ class ZonaCaptura(QWidget):
             self.usar(ruta)
 
     def pegar(self):
-        datos = QApplication.clipboard().mimeData()
-        for url in datos.urls():
-            if url.toLocalFile().lower().endswith(EXT_IMAGEN):
-                return self.usar(url.toLocalFile())
-        if datos.hasImage():
-            img = QApplication.clipboard().image()
-            if not img.isNull():
-                ruta = os.path.join(tempfile.gettempdir(), f"cinema_captura_{id(self)}.png")
-                img.save(ruta)
-                return self.usar(ruta)
+        """Ctrl+V: una imagen copiada (WhatsApp Web › clic derecho › Copiar imagen), un archivo copiado en
+        el Explorador/Finder o la dirección de una imagen de internet."""
+        ruta, url = arrastre.imagen_de_mime(QApplication.clipboard().mimeData())
+        if ruta or url:
+            return arrastre.entregar(self, ruta, url)
         aviso(self, "warning", "Nada para pegar", "No hay ninguna imagen copiada.")
+
+    def sin_imagen(self, descarga=False):
+        """El arrastre o lo pegado no trajo una imagen que se pueda usar."""
+        if descarga:
+            aviso(self, "warning", "No se pudo descargar la imagen",
+                  "Guárdala en la computadora y arrástrala desde la carpeta, o cópiala (clic derecho › "
+                  f"Copiar imagen) y pégala aquí con {CTRL}V.", 8000)
+        else:
+            aviso(self, "warning", "No llegó la imagen",
+                  "Prueba arrastrando la imagen abierta en grande, o cópiala (clic derecho › Copiar imagen) "
+                  f"y pégala aquí con {CTRL}V.", 8000)
 
     def usar(self, ruta):
         lector = QImageReader(ruta)
@@ -444,8 +453,9 @@ class ZonaCaptura(QWidget):
                       QEasingCurve.OutCubic)
         self.cambiada.emit(ruta)
 
+    # Arrastre normal de Qt (Mac; en Windows la ventana los recibe con OLE: ver arrastre.py)
     def dragEnterEvent(self, e):
-        if e.mimeData().hasUrls() or e.mimeData().hasImage():
+        if arrastre.mime_util(e.mimeData()):
             e.acceptProposedAction()
             self._arrastre(True)
 
@@ -454,10 +464,9 @@ class ZonaCaptura(QWidget):
 
     def dropEvent(self, e):
         self._arrastre(False)
-        for url in e.mimeData().urls():
-            if url.toLocalFile().lower().endswith(EXT_IMAGEN):
-                self.usar(url.toLocalFile())
-                return
+        ruta, url = arrastre.imagen_de_mime(e.mimeData())
+        e.acceptProposedAction()
+        arrastre.entregar(self, ruta, url)
 
 
 class CampoFecha(QWidget):
@@ -1057,6 +1066,27 @@ class Pasos(QWidget):
                 return
 
 
+class TextoCorto(CaptionLabel):
+    """Texto de un renglón que se recorta con «…» según el ancho que le toque (no empuja a los demás)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._completo = ""
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setMinimumWidth(0)
+
+    def poner(self, texto):
+        self._completo = texto or ""
+        self._recortar()
+
+    def _recortar(self):
+        self.setText(self.fontMetrics().elidedText(self._completo, Qt.ElideRight, max(self.width() - 2, 0)))
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._recortar()
+
+
 class _Cabecera(QWidget):
     clicked = Signal()
 
@@ -1089,7 +1119,11 @@ class Bloque(Tarjeta):
         f.setPixelSize(15)
         self.titulo.setFont(f)
         h.addWidget(self.titulo)
+        self.l_resumen = TextoCorto()       # solo plegada: lo que tiene, en un renglón
+        self.l_resumen.hide()
+        h.addWidget(self.l_resumen, 1)
         h.addStretch(1)
+        self.plegado = False
         self.estado = Pildora("Pendiente")
         h.addWidget(self.estado)
         self.resumen = CaptionLabel("")     # (compatibilidad) el resumen va en la píldora y el tooltip
@@ -1107,6 +1141,16 @@ class Bloque(Tarjeta):
         self.v_bloque.setContentsMargins(*((16, 9, 16, 10) if si else (18, 12, 18, 14)))
         self.v_bloque.setSpacing(7 if si else 10)
 
+    def plegar(self, si):
+        """Ventanas muy bajas: solo la cabecera con el resumen (clic para abrirla)."""
+        if si == self.plegado:
+            return
+        self.plegado = si
+        self.contenido.setVisible(not si)
+        self.l_resumen.setVisible(si)
+        self.cab.setCursor(Qt.PointingHandCursor if si else Qt.ArrowCursor)
+        self.cab.setToolTip("Clic para abrir" if si else "")
+
     def en_cabecera(self, w):
         """Pone un control en la cabecera, antes de la píldora de estado (ahorra un renglón)."""
         self.h_cab.insertWidget(self.h_cab.count() - 1, w, 0, Qt.AlignVCenter)
@@ -1123,6 +1167,7 @@ class Bloque(Tarjeta):
         self._ultimo_estado = (completo, resumen, falta)
         self.completo = completo
         self.resumen.setText(resumen)
+        self.l_resumen.poner(resumen)
         self.setToolTip(resumen)
         if completo:
             self.estado.poner("Listo", estilo.VERDE)

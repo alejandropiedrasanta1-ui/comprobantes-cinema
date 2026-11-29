@@ -4,6 +4,8 @@
   "reserva_por_defecto": 600,
   "paquete_destacado": "COMPLETO",
   "calidad_jpg": 85,
+  "tamano_comprobante": "normal",
+  "carpeta_respaldo": "",
   "abrir_carpeta": true,
   "paquetes": {
     "ESENCIAL": {
