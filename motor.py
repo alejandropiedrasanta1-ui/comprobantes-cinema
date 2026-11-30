@@ -169,7 +169,7 @@ def _textos(datos, cfg):
     textos = {
         "fecha": f"FECHA: {fc.day}/{fc.month:02d}/{fc.year}",
         "tema": f"{evento} ({datos['paquete']}) - {fe.day} DE {MESES[fe.month - 1]}",
-        "nombre_lugar": f"{datos['festejado'].strip()} | {datos['lugar'].strip()}",
+        "nombre_lugar": " | ".join(x for x in (datos["festejado"].strip(), datos["lugar"].strip()) if x),
         "contacto": datos["contacto"].strip(),
         "reserva": f"{concepto}:",
         "reserva_monto": quetzales(monto),

@@ -11,6 +11,7 @@ import arrastre
 import dibujo
 import estilo
 import motor
+import puente_reservas
 import respaldo
 import rutas
 from ui_ajustes import AjustesInterface, aplicar_tema
@@ -91,6 +92,28 @@ class Ventana(MSFluentWindow):
         self.ajustar_a_pantalla()
         QTimer.singleShot(0, lambda: self.nuevo._render_vista())   # la primera vista, apenas se ve la ventana
         QTimer.singleShot(1500, self._armar_paquetes)              # «Paquetes», cuando el programa esté quieto
+        # Cinema Reservas: le pasa los paquetes y arma solo los comprobantes de sus reservas (con la foto del pago)
+        self._puente = puente_reservas.Vigilante(cfg, self._puente_hecho)
+        self._puente_nuevos = 0
+        self._t_puente = QTimer(self)
+        self._t_puente.setInterval(5000)
+        self._t_puente.timeout.connect(self._revisar_puente)
+        QTimer.singleShot(3000, self._iniciar_puente)
+
+    def _iniciar_puente(self):
+        import threading
+        threading.Thread(target=puente_reservas.publicar_paquetes, args=(self.cfg,), daemon=True).start()
+        self._revisar_puente()
+        self._t_puente.start()
+
+    def _puente_hecho(self, n):          # (en el hilo del puente: solo anota)
+        self._puente_nuevos += n
+
+    def _revisar_puente(self):
+        if self._puente_nuevos:
+            self._puente_nuevos = 0
+            self.historial.datos_cambiados()
+        self._puente.revisar()
 
     def _armar_paquetes(self):
         """Arma la pantalla «Paquetes» de a poco (un pedazo corto cada vez) mientras nadie escribe, genera ni

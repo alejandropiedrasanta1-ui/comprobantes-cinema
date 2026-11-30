@@ -425,6 +425,8 @@ class PaquetesInterface(QWidget):
             self.cfg["paquetes"][clave]["precio"] = e["precio"]
             self.cfg["paquetes"][clave]["incluye"] = [list(i) for i in e["incluye"]]
         motor.guardar_preferencia("paquetes", nuevos)
+        import puente_reservas
+        puente_reservas.publicar_paquetes(self.cfg)   # Cinema Reservas usa los mismos paquetes
         self._contar_cambios()
         self.precios_cambiados.emit()
         aviso(self, "success", "Paquetes guardados", "Los próximos comprobantes usarán estos precios y servicios.")
