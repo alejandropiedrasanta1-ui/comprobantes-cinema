@@ -4,7 +4,7 @@ El comprobante dibuja la lista de servicios al generarse, así los cambios se ve
 import json
 
 from PySide6.QtCore import QPoint, QSize, Qt, Signal
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 from qfluentwidgets import (Action, BodyLabel, CaptionLabel, ComboBox, FluentIcon as FIF, LineEdit,
                             MessageBoxBase, PrimaryPushButton, PushButton, RoundMenu, SmoothScrollArea,
                             StrongBodyLabel, SubtitleLabel, TitleLabel, ToolTipFilter, TransparentPushButton,
@@ -13,7 +13,7 @@ from qfluentwidgets import (Action, BodyLabel, CaptionLabel, ComboBox, FluentIco
 import estilo
 import motor
 import rutas
-from estilo import Icono, Pildora, Separador, Tarjeta
+from estilo import Icono, Palomita, Pildora, Separador, Tarjeta
 from lista import MAX_SERVICIOS
 from ui_comun import COLOR_PAQUETE, ICONO_PAQUETE, NOMBRES_PAQUETE, Monto, Rejilla, aviso, q, servicio_legible
 
@@ -46,10 +46,7 @@ class _FilaServicio(QWidget):
         h = QHBoxLayout(self)
         h.setContentsMargins(0, 2, 0, 2)
         h.setSpacing(10)
-        check = QLabel("✓")
-        check.setStyleSheet(f"color:{estilo.VERDE};font-weight:700;font-size:13px;background:transparent;")
-        check.setFixedWidth(12)
-        h.addWidget(check, 0, Qt.AlignTop)
+        h.addWidget(Palomita(), 0, Qt.AlignTop)
         h.addWidget(Icono(icono_s, 16), 0, Qt.AlignTop)
         v = QVBoxLayout()
         v.setSpacing(0)
@@ -138,7 +135,7 @@ class PaquetesInterface(QWidget):
         tit = QVBoxLayout()
         tit.setSpacing(2)
         tit.addWidget(TitleLabel("Paquetes"))
-        sub = CaptionLabel("Precios y servicios de cada paquete: ✕ quita un servicio, «Agregar servicio» suma uno.")
+        sub = CaptionLabel("Precios y servicios de cada paquete: × quita uno, «Agregar servicio» suma otro.")
         sub.setWordWrap(True)
         tit.addWidget(sub)
         cab.addLayout(tit, 1)
@@ -253,6 +250,7 @@ class PaquetesInterface(QWidget):
         c.addWidget(precio)
         fila_r = QHBoxLayout()
         fila_r.setSpacing(6)
+        fila_r.addStrut(22)             # el alto de la píldora «Más vendido»: así las 4 tarjetas quedan alineadas
         fila_r.addWidget(Icono("recibo", 14))
         fila_r.addWidget(CaptionLabel(f"Reserva sugerida {q(reserva)}"))
         fila_r.addStretch(1)

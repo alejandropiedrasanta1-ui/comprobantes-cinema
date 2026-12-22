@@ -10,8 +10,8 @@ from pathlib import Path
 from urllib.parse import quote
 
 from PySide6.QtCore import QDate, QEasingCurve, QEvent, QMimeData, QPointF, QRectF, QSize, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import (QColor, QDesktopServices, QFont, QImage, QImageReader, QLinearGradient, QPainter,
-                           QPainterPath, QPen, QPixmap)
+from PySide6.QtGui import (QColor, QDesktopServices, QFont, QFontMetrics, QImage, QImageReader, QLinearGradient,
+                           QPainter, QPainterPath, QPen, QPixmap)
 from PySide6.QtWidgets import (QApplication, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLayout, QSizePolicy,
                                QVBoxLayout, QWidget)
 from qfluentwidgets import (BodyLabel, CaptionLabel, FluentIcon as FIF, Flyout, FlyoutAnimationType,
@@ -375,7 +375,6 @@ class ZonaCaptura(QWidget):
             g = QFont(f)
             g.setPixelSize(12)
             g.setWeight(QFont.Normal)
-            from PySide6.QtGui import QFontMetrics
             ancho_a = QFontMetrics(g).horizontalAdvance(ayuda)
             if lado + 10 + ancho_t + ancho_a > r.width() - 24:
                 ayuda, ancho_a = "", 0
@@ -402,10 +401,13 @@ class ZonaCaptura(QWidget):
             f.setWeight(QFont.Normal)
             p.setFont(f)
             p.setPen(estilo.c("texto3"))
+            # la ayuda más larga que quepa entera (en el panel del cliente, angosto, se cortaba con «…»)
+            ancho, mide = int(r.width() - 16), p.fontMetrics().horizontalAdvance
             p.drawText(QRectF(r.left() + 8, arriba + lado + 24, r.width() - 16, 18), Qt.AlignCenter,
-                       p.fontMetrics().elidedText(
+                       next((t for t in (
                            f"también desde WhatsApp Web · o haz clic para buscarla · {CTRL}V para pegarla",
-                           Qt.ElideRight, int(r.width() - 16)))
+                           "también desde WhatsApp Web · o haz clic para buscarla",
+                           "o haz clic para buscarla") if mide(t) <= ancho), ""))
         p.end()
 
     def mousePressEvent(self, e):
@@ -1122,6 +1124,7 @@ class Bloque(Tarjeta):
         self.l_resumen = TextoCorto()       # solo plegada: lo que tiene, en un renglón
         self.l_resumen.hide()
         h.addWidget(self.l_resumen, 1)
+        self._i_hueco = h.count()           # el hueco que empuja la píldora a la derecha (plegada lo llena el resumen)
         h.addStretch(1)
         self.plegado = False
         self.estado = Pildora("Pendiente")
@@ -1148,6 +1151,8 @@ class Bloque(Tarjeta):
         self.plegado = si
         self.contenido.setVisible(not si)
         self.l_resumen.setVisible(si)
+        # plegada, todo el ancho libre es del resumen (repartido a medias con el hueco, se cortaba con «…» sin motivo)
+        self.h_cab.setStretch(self._i_hueco, 0 if si else 1)
         self.cab.setCursor(Qt.PointingHandCursor if si else Qt.ArrowCursor)
         self.cab.setToolTip("Clic para abrir" if si else "")
 

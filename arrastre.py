@@ -17,7 +17,6 @@ import tempfile
 import threading
 import time
 import traceback
-import urllib.request
 from pathlib import Path
 
 from PySide6.QtCore import QTimer
@@ -110,6 +109,7 @@ def descargar(url):
     if not url or not url.lower().startswith(("http://", "https://")):
         return None
     try:
+        import urllib.request      # aquí y no arriba: tarda ~30 ms en cargar y casi nunca hace falta
         pedido = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(pedido, timeout=12) as r:
             datos = r.read(MAX_BYTES + 1)

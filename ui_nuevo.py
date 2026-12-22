@@ -1287,7 +1287,7 @@ class NuevoInterface(QWidget):
             f3.append("la reserva es mayor que el precio")
         self.b3.poner_estado(not f3, f"Reserva {q(self.reserva.value())} · "
                                      f"{self.fecha_pago.getDate().toPython().strftime('%d/%m/%Y')} · "
-                                     f"captura {'✓' if self.zona.ruta else 'pendiente'}",
+                                     f"captura {'lista' if self.zona.ruta else 'pendiente'}",
                              falta=("captura" if not self.zona.ruta else "revisar reserva") if f3 else None)
         faltantes = f1 + f3
         listos = sum(b.completo for b in self.bloques)

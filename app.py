@@ -4,8 +4,17 @@ import sys
 from PySide6.QtCore import QLibraryInfo, QLocale, QRectF, Qt, QTimer, QTranslator
 from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import QApplication, QLineEdit
+
+# Fluent-Widgets carga numpy (≈0,1 s) solo para su efecto «acrílico», que este programa no usa y el instalador
+# ni incluye (ver empaquetar/*.spec). Mientras se carga se le dice que numpy no está, y hace lo mismo que en el
+# instalador; después numpy vuelve a estar disponible para quien lo pida.
+_SIN_NUMPY = "numpy" not in sys.modules and "qfluentwidgets" not in sys.modules
+if _SIN_NUMPY:
+    sys.modules["numpy"] = None
 from qfluentwidgets import (FluentIcon as FIF, FluentTranslator, MSFluentWindow,
                             NavigationItemPosition, NavigationWidget, setFontFamilies, setThemeColor)
+if _SIN_NUMPY:
+    del sys.modules["numpy"]
 
 import arrastre
 import dibujo
@@ -69,10 +78,13 @@ class Ventana(MSFluentWindow):
         # cuadro (y justo entonces cada pantalla lee la base): el cambio ahora es inmediato.
         self.stackedWidget.setAnimationEnabled(False)
 
-        self.nuevo = NuevoInterface(cfg, self)
-        self.historial = HistorialInterface(cfg, self)
-        self.paquetes = PaquetesInterface(cfg, self)
-        self.ajustes = AjustesInterface(cfg, self)
+        # Cada pantalla nace ya dentro de la pila de páginas: creada en la ventana y movida después, Qt volvía a
+        # calcular los estilos de todo lo que lleva adentro (≈40 ms de arranque)
+        pila = self.stackedWidget.view
+        self.nuevo = NuevoInterface(cfg, pila)
+        self.historial = HistorialInterface(cfg, pila)
+        self.paquetes = PaquetesInterface(cfg, pila)
+        self.ajustes = AjustesInterface(cfg, pila)
         self.navigationInterface.addWidget("marca", _Marca(), lambda: self.switchTo(self.nuevo))
         self.addSubInterface(self.nuevo, FIF.ADD, "Nuevo")
         self.addSubInterface(self.historial, FIF.PEOPLE, "Clientes")
@@ -219,10 +231,19 @@ class Ventana(MSFluentWindow):
             self.nuevo.pegar()
 
 
+LETRAS_WINDOWS = ["Segoe UI"]
+
+
 def configurar_letra():
     if ES_MAC:
         # en Mac no existe Segoe UI (la de Windows): se usa la letra del sistema, igual que las apps de Apple
         setFontFamilies([".AppleSystemUIFont", "Helvetica Neue", "PingFang SC"])
+    elif sys.platform == "win32":
+        # Solo Segoe UI. Fluent-Widgets pide además «Microsoft YaHei» y «PingFang SC» (letras chinas) como
+        # reemplazo, y con eso Qt revisa TODAS las fuentes instaladas al medir la primera letra: ~0,4 s de
+        # arranque. Sin ellas esa revisión solo ocurre si aparece un signo que Segoe UI no trae (un emoji, ✓, ✕);
+        # por eso los textos de la interfaz no usan esos signos (ver estilo.Palomita): → ← … · × ● ▲ ▼ sí los trae.
+        setFontFamilies(LETRAS_WINDOWS)
 
 
 def main():

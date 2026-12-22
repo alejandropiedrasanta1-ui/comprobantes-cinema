@@ -456,6 +456,22 @@ class Separador(QWidget):
         p.end()
 
 
+class Palomita(QWidget):
+    """Marca de «incluido», dibujada (no el signo ✓: Segoe UI no lo trae; ver app.configurar_letra)."""
+
+    def __init__(self, color=VERDE, parent=None):
+        super().__init__(parent)
+        self.color = color
+        self.setFixedSize(12, 18)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(QPen(QColor(self.color), 1.9, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.drawPolyline([QPointF(1.5, 9.6), QPointF(4.7, 12.8), QPointF(10.5, 5.6)])
+        p.end()
+
+
 class Atajo(QLabel):
     """Tecla de atajo (p. ej. «Ctrl+Enter») en una cajita discreta."""
 

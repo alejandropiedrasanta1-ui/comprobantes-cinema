@@ -306,9 +306,9 @@ class AjustesInterface(QWidget):
                   "Al generar un comprobante se abre su carpeta con el archivo marcado", self.abrir_carpeta),
             _fila("recibo", "Reserva por defecto", "Monto que se sugiere al crear un comprobante", self.reserva),
             _fila("galeria", "Tamaño del comprobante",
-                  "Normal: nítido en WhatsApp y al imprimir (A4 a 300 ppp), pesa cerca de 1 MB y se envía rápido."
+                  "Normal: nítido en WhatsApp y al imprimir (A4 a 300 ppp), pesa cerca de 1 MB y se envía rápido. "
                   "Máximo: el doble de resolución, unos 2,5 MB", self.tamano),
-            _fila("galeria", "Calidad del JPG", "Más alto = más nítido y más pesado (85 recomendado)",
+            _fila("diamante", "Calidad del JPG", "Más alto = más nítido y más pesado (85 recomendado)",
                   self.calidad, self.l_calidad)])
 
         # Vista previa
@@ -572,6 +572,7 @@ class AjustesInterface(QWidget):
         else:
             self.f_respaldo.ayuda.setText("Desactivado. Elige una carpeta en otro disco, una memoria USB o "
                                           "Google Drive/OneDrive: si formateas la computadora no se pierde nada")
+        self.f_respaldo.ayuda.setHidden(False)     # la fila nace sin ayuda (oculta): sin esto nunca se veía
         self.b_respaldo_abrir.setVisible(bool(c))
         self.b_respaldo_quitar.setVisible(bool(c))
         self.b_respaldo.setText("Cambiar…" if c else "Elegir carpeta…")

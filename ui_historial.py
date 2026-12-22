@@ -134,7 +134,7 @@ class DelegadoPagos(ListItemDelegate):
     """Historial de pagos como línea de tiempo: punto, fecha · concepto y el monto a la derecha."""
 
     def sizeHint(self, option, index):
-        return QSize(option.rect.width(), 50)
+        return QSize(0, 50)       # ancho 0 = el de la lista (uno fijo dejaba una barra horizontal al achicarla)
 
     def paint(self, p, option, index):
         fecha, concepto, monto, primero, ultimo = index.data(DATOS)
@@ -465,6 +465,26 @@ class HistorialInterface(QWidget):
         h.setMinimumSectionSize(60)
         self.tabla.itemSelectionChanged.connect(self._seleccion)
         mt.addWidget(self.tabla)
+        # hay clientes, pero ninguno coincide con la búsqueda o el filtro: se dice (antes quedaba la tabla en blanco)
+        self.sin_resultados = QWidget()
+        sr = QVBoxLayout(self.sin_resultados)
+        sr.setSpacing(8)
+        sr.addStretch(1)
+        sr.addWidget(Icono("personas", 24, fondo="#8A8A93", caja=56), 0, Qt.AlignHCenter)
+        self.l_sin_1 = StrongBodyLabel("")
+        self.l_sin_1.setAlignment(Qt.AlignCenter)
+        sr.addWidget(self.l_sin_1)
+        self.l_sin_2 = CaptionLabel("")
+        self.l_sin_2.setAlignment(Qt.AlignCenter)
+        self.l_sin_2.setWordWrap(True)
+        sr.addWidget(self.l_sin_2)
+        sr.addSpacing(4)
+        b_todos = PushButton("Ver todos los clientes")
+        b_todos.clicked.connect(self._quitar_filtros)
+        sr.addWidget(b_todos, 0, Qt.AlignHCenter)
+        sr.addStretch(2)
+        mt.addWidget(self.sin_resultados, 1)
+        self.sin_resultados.hide()
         v.addWidget(self.marco_tabla, 1)
 
         self.vacio = QWidget()
@@ -566,6 +586,7 @@ class HistorialInterface(QWidget):
         self.lista = ListWidget()
         self.lista.setItemDelegate(DelegadoPagos(self.lista))
         self.lista.setFixedHeight(56)                  # se ajusta a la cantidad de pagos (hasta 3 a la vista)
+        self.lista.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.lista.itemDoubleClicked.connect(lambda it: abrir(it.data(Qt.UserRole)))
         p.addWidget(self.lista)
         self.mini = _MiniComprobante()
@@ -799,6 +820,30 @@ class HistorialInterface(QWidget):
         vacio = not self._todos
         self.vacio.setVisible(vacio)
         self.marco_tabla.setVisible(not vacio)
+        nada = not vacio and not self.clientes
+        if nada:
+            texto = self.buscar.text().strip()
+            corto = texto if len(texto) <= 28 else texto[:27] + "…"
+            if texto and self.filtro != "Todos":
+                self.l_sin_1.setText(f"Sin resultados para «{corto}» en «{self.filtro}»")
+            elif texto:
+                self.l_sin_1.setText(f"Sin resultados para «{corto}»")
+            else:
+                self.l_sin_1.setText(f"Ningún cliente en «{self.filtro}»")
+            otros = len(buscados) if self.filtro != "Todos" else 0
+            if otros:
+                self.l_sin_2.setText(("Hay 1 cliente en otro estado." if otros == 1
+                                      else f"Hay {otros} clientes en otros estados.") if not texto else
+                                     ("1 cliente coincide en otro estado." if otros == 1
+                                      else f"{otros} clientes coinciden en otros estados."))
+            else:
+                self.l_sin_2.setText("Prueba con otro nombre, o busca por teléfono, paquete o lugar.")
+        if nada:                                     # nunca los dos a la vez: la página pediría el doble de alto
+            self.tabla.hide()
+            self.sin_resultados.show()
+        else:
+            self.sin_resultados.hide()
+            self.tabla.show()
         if fila_sel < 0:
             self._detalle(None)
         elif datos_nuevos:                           # el elegido sigue en la lista: sus datos recién leídos
@@ -807,6 +852,14 @@ class HistorialInterface(QWidget):
     def _filtrar(self, nombre):
         self.filtro = nombre
         self._aplicar_filtros()
+
+    def _quitar_filtros(self):
+        """«Ver todos los clientes»: sin búsqueda y sin filtro de estado."""
+        self.filtro = "Todos"
+        self.buscar.clear()
+        self._t_buscar.stop()                        # ya se aplica aquí mismo, sin esperar al retraso del buscador
+        self._aplicar_filtros()
+        self.tabla.setFocus()
 
     def _seleccion(self):
         filas = self.tabla.selectionModel().selectedRows()
