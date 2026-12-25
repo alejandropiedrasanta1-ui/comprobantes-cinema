@@ -38,16 +38,17 @@ def fundir(w, mostrar, ms=200, al_terminar=None):
 
 class Boton(QAbstractButton):
     """Botón redondeado. tipo «mango»: la acción principal; «suave»: las demás; «peligro»: borrar.
-    Con un dibujo, los suaves son redondos y su nombre sale al señalarlos; en los otros, el dibujo va junto a la palabra.
+    Con un dibujo, los suaves son redondos y su nombre sale al señalarlos (menos con palabra=True); en los otros, el dibujo va
+    junto a la palabra.
     Al cambiar de texto, cambia de ancho deslizándose (medido avisa, para acomodar a los de al lado).
     palomear(): se vuelve una palomita un momento (copiado, abierto…). esperar(): puntos que saltan mientras trabaja.
     Si no está listo (poner(listo=False)) se ve apagado pero se puede tocar: así lleva a lo que falta."""
 
     medido = Signal()
 
-    def __init__(self, texto, tipo="mango", px=26, sobre_color=True, parent=None, dibujo=None):
+    def __init__(self, texto, tipo="mango", px=26, sobre_color=True, parent=None, dibujo=None, palabra=False):
         super().__init__(parent)
-        self.tipo, self.px, self.sobre_color, self.listo = tipo, px, sobre_color, True
+        self.tipo, self.px, self.sobre_color, self.listo, self.palabra = tipo, px, sobre_color, True, palabra
         self.dibujo, self._palomita, self._fase = dibujo, None, 0.0
         self._t_espera = None
         self._encima = 0.0
@@ -83,7 +84,7 @@ class Boton(QAbstractButton):
             self._crecer()
 
     def _redondo(self):
-        return bool(self.dibujo) and self.tipo == "suave"
+        return bool(self.dibujo) and self.tipo == "suave" and not self.palabra
 
     def mousePressEvent(self, e):
         super().mousePressEvent(e)
@@ -194,7 +195,7 @@ class Boton(QAbstractButton):
         if self.dibujo and not self._pasos:
             ancho += self.px * 1.35
         lado = self.px * (1.3 if self.tipo != "suave" else 0.85)
-        return QSize(math.ceil(ancho + 2 * lado), math.ceil(self.px * (2.65 if self.tipo != "suave" else 2.2)))
+        return QSize(math.ceil(ancho + 2 * lado), math.ceil(self.px * (2.65 if self.tipo != "suave" else 2.3 if self.palabra else 2.2)))
 
     def minimumSizeHint(self):
         return self.sizeHint()
@@ -217,7 +218,7 @@ class Boton(QAbstractButton):
             d = r.height() * 0.02
             r.adjust(d * 2, d, -d * 2, -d)
         blanco = QColor("white")
-        if self._palomita is not None and self._redondo():
+        if self._palomita is not None and self.tipo == "suave":
             fondo, tinta = QColor(estilo.MANGO), QColor(estilo.TINTA)
         elif self.tipo == "peligro":
             fondo, tinta = estilo.mezclar(estilo.ROJO, "white", 0.1 * self._encima), blanco
@@ -268,7 +269,8 @@ class Boton(QAbstractButton):
             lado = self.px * 1.05
             ancho = QFontMetricsF(p.font()).horizontalAdvance(self.text()) + self.px * 1.35
             x = r.center().x() - ancho / 2
-            dibujar(p, self.dibujo, QRectF(x, r.center().y() - lado / 2, lado, lado), tinta, 1.0, self._encima)
+            dibujar(p, "hecho" if self._palomita is not None else self.dibujo, QRectF(x, r.center().y() - lado / 2, lado, lado), tinta,
+                    self._palomita if self._palomita is not None else 1.0, self._encima)
             r.setLeft(x + self.px * 1.35)
             p.setPen(tinta)
             p.drawText(r, Qt.AlignLeft | Qt.AlignVCenter, self.text())

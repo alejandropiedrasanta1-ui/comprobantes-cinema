@@ -11,6 +11,7 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontMetricsF, QImageReader, QPainter
 from PySide6.QtWidgets import QWidget
 
+import enviar
 import estilo
 import motor
 import puente_reservas
@@ -20,8 +21,7 @@ from dibujos import Dibujo, Medidor, del_evento
 from frase import HuecoCaptura, HuecoFecha, HuecoMonto, cuando, dia_corto
 from pagina import PaginaFrase
 from piezas import Boton
-from ui_comun import (CTRL, MESES, Trabajo, abrir, abrir_carpeta_si_toca, abrir_whatsapp, aviso, copiar_imagen, digitos_telefono,
-                      q)
+from ui_comun import (CTRL, MESES, Trabajo, abrir, abrir_carpeta_si_toca, aviso, copiar_imagen, q)
 
 
 class _Pagos(QWidget):
@@ -105,7 +105,7 @@ class ClienteInterface(PaginaFrase):
         self.pagos.elegido.connect(self._ver_pago)
         self.b_copiar = Boton("Copiar", "suave", parent=self, dibujo="copiar")
         self.b_copiar.clicked.connect(self._copiar)
-        self.b_wa = Boton("WhatsApp", "suave", parent=self, dibujo="whatsapp")
+        self.b_wa = Boton("Enviar", "suave", parent=self, dibujo="whatsapp", palabra=True)
         self.b_wa.clicked.connect(self._whatsapp)
         self.b_abrir = Boton("Abrir", "suave", parent=self, dibujo="ojo")
         self.b_abrir.clicked.connect(self._abrir)
@@ -241,7 +241,7 @@ class ClienteInterface(PaginaFrase):
         self._poner_frase(self.frase.px_max * 1.16)
 
     def _todos_secundarios(self):
-        return [self.b_copiar, self.b_wa, self.b_abrir, self.b_borrar, self.b_no, self.b_si] if hasattr(self, "b_si") else []
+        return [self.b_agenda, self.b_copiar, self.b_wa, self.b_abrir, self.b_borrar, self.b_no, self.b_si] if hasattr(self, "b_si") else []
 
     def _imagen(self):
         """El JPG que se ve ahora, si existe."""
@@ -258,14 +258,16 @@ class ClienteInterface(PaginaFrase):
     def _secundarios(self):
         if self.cliente is None:
             return []
+        puede = bool(enviar.numero(self.cliente.telefono))
         if self.estado == "listo":
-            return [self.b_wa, self.b_abrir]
+            self.b_wa.poner("Enviar")
+            return ([self.b_wa if self.enviado else self.b_agenda] if puede else []) + [self.b_abrir]
         if self._borrando:
             return [self.b_no, self.b_si]
         con_imagen = self._imagen() is not None
-        principal_copia = self.cliente.saldo <= 0 and con_imagen      # el botón grande ya es «Copiar comprobante»
-        return ([self.b_copiar] if con_imagen and not principal_copia else []) + \
-            ([self.b_wa] if len(digitos_telefono(self.cliente.telefono)) >= 10 else []) + \
+        debe = self.cliente.saldo > 0          # (si no debe, el botón grande ya es «Enviar»; o «Copiar», si no hay teléfono)
+        self.b_wa.poner("Enviar" if con_imagen else "Recordar")
+        return ([self.b_wa] if puede and debe else []) + ([self.b_copiar] if con_imagen and (debe or puede) else []) + \
             ([self.b_abrir] if con_imagen else []) + [self.b_borrar]
 
     def _visibles(self):
@@ -346,7 +348,8 @@ class ClienteInterface(PaginaFrase):
         if self.estado == "listo" or c is None:
             return
         if c.saldo <= 0:
-            self.boton.poner(*(("Copiar", True, None, "copiar") if self._imagen() else ("Agenda", True, None, "agenda")))
+            self.boton.poner(*(("Agenda", True, None, "agenda") if not self._imagen() else ("Enviar", True, None, "whatsapp")
+                               if enviar.numero(c.telefono) else ("Copiar", True, None, "copiar")))
         else:
             n = len(self._faltantes())
             if self._pago() > c.saldo:
@@ -390,12 +393,15 @@ class ClienteInterface(PaginaFrase):
         return self.vista.quieta(segundos) and not self.generando
 
     def _tocar_boton(self):
+        if self._mandando:
+            return
+        puede = bool(enviar.numero(self.cliente.telefono))
         if self.estado == "listo":
-            self.volver.emit()
+            self._whatsapp() if puede and not self.enviado else self.volver.emit()
         elif self.cliente.saldo > 0:
             self.generar()
         elif self._imagen():
-            self._copiar()
+            self._whatsapp() if puede else self._copiar()
         else:
             self.volver.emit()
 
@@ -442,8 +448,10 @@ class ClienteInterface(PaginaFrase):
         self.ultimo = ruta
         self.vista.mostrar(imagen if imagen is not None else ruta, pantalla, hilo.tam_pantalla)
         copiar_imagen(ruta, self._mitad)
-        self.listo.poner(d["saldo"], 1 - d["saldo"] / max(1, c.total), self.hoja(pantalla))
-        self.boton.poner("Agenda", listo=True, dibujo="agenda")
+        puede = bool(enviar.numero(c.telefono))
+        self.listo.poner(d["saldo"], 1 - d["saldo"] / max(1, c.total), self.hoja(pantalla), espera=puede)
+        self.enviado = False
+        self.boton.poner(*(("Enviar", True, None, "whatsapp") if puede else ("Agenda", True, None, "agenda")))
         self.poner_estado("listo")
         self.boton.setFocus()
         abrir_carpeta_si_toca(self.cfg, ruta)
@@ -468,13 +476,25 @@ class ClienteInterface(PaginaFrase):
         abrir(self._imagen())
 
     def _whatsapp(self):
-        c, ruta = self.cliente, self._imagen()
-        if ruta:
-            copiar_imagen(ruta, self._mitad if self.estado == "listo" else None)
-        if abrir_whatsapp(c.telefono, c.festejado):
-            self.b_wa.palomear()
-        else:
-            aviso(self, "warning", "Ese teléfono no sirve")
+        """El comprobante que se ve, o un recordatorio de lo que falta si no se ve ninguno."""
+        c, ruta, listo = self.cliente, self._imagen(), self.estado == "listo"
+        concepto, monto, saldo = "", 0, c.saldo
+        if listo:
+            concepto, monto, saldo = motor.CONCEPTOS[self.datos["concepto"]], self.datos["monto"], self.datos["saldo"]
+        elif ruta:
+            concepto, monto = self.lista_pagos[self.elegido][3] or "Abono", self.lista_pagos[self.elegido][2]
+        texto = enviar.mensaje(c.evento, c.festejado, c.fecha_evento, c.lugar, concepto, monto, saldo)
+        self._enviar(c.telefono, texto, ruta, self._mitad if listo else None, self._salio)
+
+    def _salio(self):
+        if self.estado == "listo":
+            self.enviado = True
+            self.boton.poner("Agenda", dibujo="agenda")
+            self._visibles()
+        elif self.cliente.saldo <= 0:                # (ahí «Enviar» es el botón grande)
+            self.boton.poner("Listo", dibujo="hecho")
+            QTimer.singleShot(1500, self, self._poner_boton)
+        self.b_wa.palomear()
 
     def eliminar(self):
         self._confirmar(True)

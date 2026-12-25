@@ -313,7 +313,7 @@ class _Tablero(QWidget):
         vivo, k, abajo = False, self.k, self.fantasma is not None or any(x.espera > 0 or x.corre.x for x in self.extras)
         for c in self.columnas:
             if c.espera > 0:
-                c.espera -= dt
+                c.espera = max(0.0, c.espera - dt)
                 vivo = True
                 continue
             for r in (c.x, c.w, c.h, c.alza, c.abre, c.num, c.letra, c.v):
@@ -323,7 +323,7 @@ class _Tablero(QWidget):
                 vivo = True
             for b in (*c.bloques, c.mas):
                 if b.espera > 0:
-                    b.espera -= dt
+                    b.espera = max(0.0, b.espera - dt)
                     vivo = True
                     continue
                 for r in (b.x, b.w, b.h, b.v, b.entra):
@@ -345,7 +345,7 @@ class _Tablero(QWidget):
             c.van = [b for b in c.van if b.entra.x > 0.03]
         for x in self.extras:
             if x.espera > 0:
-                x.espera -= dt
+                x.espera = max(0.0, x.espera - dt)
                 vivo = True
                 continue
             if x.corre.paso(dt) | x.v.paso(dt):

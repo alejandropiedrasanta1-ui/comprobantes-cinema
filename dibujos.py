@@ -672,6 +672,58 @@ def dibujar_suave(p, nombre, r, color, opacidad, t=1.0, v=0.0, **datos):
     p.restore()
 
 
+@lru_cache(maxsize=64)
+def _cifra(texto, px, peso, espacio, color, dpr):
+    """Una cifra (o una coma) ya dibujada, para los números que ruedan: (imagen, cuánto avanza)."""
+    f = estilo.letra(px, peso, espacio)
+    m = QFontMetricsF(f)
+    pm = QPixmap(math.ceil((m.horizontalAdvance(texto) + px * 0.2) * dpr), math.ceil(px * 1.24 * dpr))
+    pm.setDevicePixelRatio(dpr)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
+    p.setFont(f)
+    p.setPen(QColor(color))
+    p.drawText(QPointF(px * 0.06, px * 0.98), texto)
+    p.end()
+    return pm, m.horizontalAdvance(texto)
+
+
+def rodar(p, punto, valor, px, color, dpr, peso=600, espacio=-0.028):
+    """Un monto que cambia como un cuentakilómetros: cada cifra rueda, y arrastra a la de su izquierda al pasar de 9 a 0.
+    punto: dónde empieza su línea de base. valor puede ir a medio camino entre dos enteros."""
+    valor = max(0.0, valor)
+    x, base = punto.x(), punto.y()
+    color = QColor(color).name()
+
+    def pieza(texto):
+        return _cifra(texto, round(px), peso, espacio, color, dpr)
+    pm, avance = pieza("Q")
+    p.drawPixmap(QPointF(x - px * 0.06, base - px * 0.98), pm)
+    x += avance
+    cifras = len(str(int(valor)))
+    p.save()
+    p.setClipRect(QRectF(x - px * 0.1, base - px * 0.8, px * 9, px * 1.0))
+    for i in range(cifras - 1, -1, -1):
+        unidad = 10 ** i
+        d = int(valor // unidad) % 10
+        pasa = valor % 1 if i == 0 else max(0.0, (valor % unidad) / unidad * 10 - 9)       # cuánto lleva rodado hacia la que sigue
+        a, wa = pieza(str(d))
+        b, wb = pieza(str((d + 1) % 10))
+        p.drawPixmap(QPointF(x - px * 0.06, base - px * 0.98 - pasa * px), a)
+        if pasa > 0:
+            p.drawPixmap(QPointF(x - px * 0.06, base - px * 0.98 + (1 - pasa) * px), b)
+        x += wa + (wb - wa) * pasa
+        if i and i % 3 == 0:
+            c, wc = pieza(",")
+            p.restore()
+            p.drawPixmap(QPointF(x - px * 0.06, base - px * 0.98), c)
+            x += wc
+            p.save()
+            p.setClipRect(QRectF(x - px * 0.1, base - px * 0.8, px * 9, px * 1.0))
+    p.restore()
+
+
 @lru_cache(maxsize=10)
 def marca(nombre, lado, dpr, giro=-12):
     """Un dibujo enorme, todo blanco, para ponerlo casi transparente de fondo (se hace una vez por tamaño)."""

@@ -9,6 +9,7 @@ from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QRectF, QSizeF, QTimer
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import QWidget
 
+import enviar
 import estilo
 import motor
 import registro
@@ -19,14 +20,8 @@ from lista import MAX_SERVICIOS
 from pagina import PaginaFrase
 from paneles import Elegir
 from piezas import Boton, fundir
-from ui_comun import (CTRL, NOMBRES_PAQUETE, Trabajo, abrir, abrir_carpeta_si_toca, abrir_whatsapp, aviso, copiar_imagen,
-                      digitos_telefono, formatear_telefono, q)
-
-
-def telefono_corto(texto):
-    """«5555 0000» para un número de Guatemala (así se dice); cualquier otro, tal cual."""
-    d = digitos_telefono(texto)
-    return f"{d[3:7]} {d[7:]}" if len(d) == 11 and d.startswith("502") else texto.strip()
+from ui_comun import (CTRL, NOMBRES_PAQUETE, Trabajo, abrir, abrir_carpeta_si_toca, aviso, copiar_imagen,
+                      digitos_telefono, formatear_telefono, q, telefono_corto)
 
 
 class _Barras(QWidget):
@@ -267,7 +262,7 @@ class NuevoInterface(PaginaFrase):
         self.b_extra.setFocusPolicy(Qt.NoFocus)
         self.b_extra.clicked.connect(self._menu_extras)
         self.b_extra.hide()
-        self.b_wa = Boton("WhatsApp", "suave", parent=self, dibujo="whatsapp")
+        self.b_wa = Boton("Enviar", "suave", parent=self, dibujo="whatsapp", palabra=True)
         self.b_wa.clicked.connect(self.whatsapp)
         self.b_abrir = Boton("Abrir", "suave", parent=self, dibujo="ojo")
         self.b_abrir.clicked.connect(lambda: abrir(self.ultimo))
@@ -406,10 +401,10 @@ class NuevoInterface(PaginaFrase):
         b.libre = self.b_extra.width() + 20 * self.k
 
     def _todos_secundarios(self):
-        return [self.b_wa, self.b_abrir, self.b_corregir] if hasattr(self, "b_corregir") else []
+        return [self.b_agenda, self.b_wa, self.b_abrir, self.b_corregir] if hasattr(self, "b_corregir") else []
 
     def _secundarios(self):
-        return self._todos_secundarios() if self.estado == "listo" else []
+        return [self.b_wa if self.enviado else self.b_agenda, self.b_abrir, self.b_corregir] if self.estado == "listo" else []
 
     def abrir_paquetes(self):
         if self.estado != "frase":
@@ -637,10 +632,12 @@ class NuevoInterface(PaginaFrase):
 
     # ================= Generar =================
     def _tocar_boton(self):
-        if self.estado == "listo":
-            self.volver.emit()
-        else:
+        if self.estado != "listo":
             self.generar()
+        elif not self.enviado:
+            self.whatsapp()
+        elif not self._mandando:
+            self.volver.emit()
 
     def generar(self):
         if self.estado == "listo" or self.generando:
@@ -698,8 +695,9 @@ class NuevoInterface(PaginaFrase):
         self._mitad_ultimo = mitad
         self.vista.mostrar(imagen if imagen is not None else ruta, pantalla, hilo.tam_pantalla)
         copiar_imagen(ruta, mitad)
-        self.listo.poner(d["saldo"], d["monto"] / max(1, d["total"]), self.hoja(pantalla))
-        self.boton.poner("Agenda", listo=True, dibujo="agenda")
+        self.listo.poner(d["saldo"], d["monto"] / max(1, d["total"]), self.hoja(pantalla), espera=True)
+        self.enviado = False
+        self.boton.poner("Enviar", listo=True, dibujo="whatsapp")
         self.poner_estado("listo")
         self.boton.setFocus()
         self.titulo_cambiado.emit()
@@ -721,9 +719,16 @@ class NuevoInterface(PaginaFrase):
     def whatsapp(self):
         if not self.ultimo:
             return
-        copiar_imagen(self.ultimo, self._mitad_ultimo)
-        if abrir_whatsapp(self.telefono.text(), self.festejado.text()):
+        d = self.datos
+        texto = enviar.mensaje(d["evento"], d["festejado"], d["fecha_evento"], d["lugar"],
+                               motor.CONCEPTOS.get(d["concepto"], d["concepto"]), d["monto"], d["saldo"])
+        self._enviar(d["contacto"], texto, self.ultimo, self._mitad_ultimo, self._salio)
+
+    def _salio(self):
+        """El chat ya se abrió: lo que sigue es la agenda (y «Enviar» queda al lado, por si hace falta otra vez)."""
+        if self.estado == "listo":
+            self.enviado = True
+            self.boton.poner("Agenda", dibujo="agenda")
+            self._visibles()
             self.b_wa.palomear()
-        else:
-            aviso(self, "warning", "Ese teléfono no sirve")
 

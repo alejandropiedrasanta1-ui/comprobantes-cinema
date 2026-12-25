@@ -5,7 +5,6 @@ import sys
 import traceback
 
 from pathlib import Path
-from urllib.parse import quote
 
 from PySide6.QtCore import QMimeData, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QImageReader
@@ -35,6 +34,12 @@ def formatear_telefono(texto):
     if len(d) == 11 and d.startswith("502"):
         return f"+502 {d[3:7]} {d[7:]}"
     return texto.strip()
+
+
+def telefono_corto(texto):
+    """«5555 0000» para un número de Guatemala (así se dice); cualquier otro, tal cual."""
+    d = digitos_telefono(texto)
+    return f"{d[3:7]} {d[7:]}" if len(d) == 11 and d.startswith("502") else texto.strip()
 
 
 def digitos_telefono(texto):
@@ -93,16 +98,6 @@ def copiar_imagen(ruta, imagen=None):
     datos.setImageData(imagen)
     datos.setUrls([QUrl.fromLocalFile(str(ruta))])
     QApplication.clipboard().setMimeData(datos)
-
-
-def abrir_whatsapp(telefono, nombre):
-    """Abre el chat de WhatsApp del cliente con un saludo; el comprobante queda copiado para pegar."""
-    numero = digitos_telefono(telefono)
-    if len(numero) < 10:
-        return False
-    texto = f"Hola {nombre.strip()}, les compartimos su comprobante de pago. ¡Gracias por confiar en Cinema Productions!"
-    QDesktopServices.openUrl(QUrl(f"https://wa.me/{numero}?text={quote(texto)}"))
-    return True
 
 
 def aviso(padre, tipo, titulo, texto="", duracion=4000):

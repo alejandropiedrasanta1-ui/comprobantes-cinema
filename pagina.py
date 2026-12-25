@@ -2,6 +2,7 @@
 La usan «Nuevo comprobante» (ui_nuevo) y el día de un cliente (ui_cliente)."""
 import math
 import re
+import sys
 import traceback
 from pathlib import Path
 
@@ -9,6 +10,7 @@ from PySide6.QtCore import QCoreApplication, QEasingCurve, QPoint, QPointF, QRec
 from PySide6.QtGui import QColor, QCursor, QFontMetricsF, QPainter, QPen, QPixmap, QRegion
 from PySide6.QtWidgets import QApplication, QWidget
 
+import enviar
 import estilo
 from dibujos import cae, dibujar, frena, marca, mini, salta
 from frase import Frase, HuecoFecha
@@ -24,18 +26,28 @@ ANGOSTA = 940        # por debajo se ve la frase o el comprobante, no los dos
 
 
 class _Listo(QWidget):
-    """«Listo.» en grande; debajo, el comprobante vuela a WhatsApp (ya está copiado) y, si falta, cuánto deben."""
+    """«Listo.» en grande; debajo, el comprobante se posa junto al globo de WhatsApp y, si falta, cuánto deben. Al tocar
+    «Enviar» (mandar) la hoja entra al globo. Sin teléfono entra de una vez: queda copiado."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.k, self.t, self._bota = 1.0, 1.0, 1.0
         self.falta, self.parte, self.hoja = 0, 1.0, None
-        self.setToolTip("Ya está copiado: pégalo en WhatsApp")
+        self.espera, self.m = False, 0.0         # espera: la hoja aguarda a que se toque «Enviar»; m: 0 a 1, al mandarla
 
-    def poner(self, falta=0, parte=1.0, hoja=None):
+    def poner(self, falta=0, parte=1.0, hoja=None, espera=False):
         """falta: lo que queda debiendo; parte: cuánto se ha pagado (0 a 1); hoja: el comprobante, en chiquito."""
         self.falta, self.parte, self.hoja = falta, parte, hoja
+        self.espera, self.m = espera, 0.0
+        self.setToolTip("" if espera else "Ya está copiado")
         self.update()
+
+    def mandar(self, al_terminar=None):
+        """La hoja entra al globo, que da un brinco y se palomea."""
+        def paso(v):
+            self.m = v
+            self.update()
+        estilo.animar(self, "_ani_manda", 0.0, 1.0, 640, paso, QEasingCurve.Linear, al_terminar)
 
     def entrar(self):
         def paso(v):
@@ -44,10 +56,10 @@ class _Listo(QWidget):
         estilo.animar(self, "_ani", 0.0, 1.0, 1700, paso, QEasingCurve.Linear)
 
     def gesto(self):
-        """El punto da un bote."""
+        """El punto da un bote (y la hoja que espera se mece)."""
         def paso(v):
             self._bota = v
-            self.update(0, 0, self.width(), round(self.height() * 0.66))
+            self.update()
         estilo.animar(self, "_ani_bota", 0.0, 1.0, 900, paso, QEasingCurve.Linear)
 
     def _palabra(self, p, x, base, px):
@@ -89,13 +101,28 @@ class _Listo(QWidget):
         # la hoja vuela y cae dentro del globo de WhatsApp
         globo = QRectF(0, y, lado, lado)
         aparece = frena(entre((self.t - 0.14) / 0.22, 0.0, 1.0))
-        vuelo = entre((self.t - 0.3) / 0.3, 0.0, 1.0)
-        golpe = entre((self.t - 0.58) / 0.16, 0.0, 1.0)
+        llega = entre((self.t - 0.3) / 0.3, 0.0, 1.0)
+        vuelo = entre(self.m / 0.62, 0.0, 1.0) if self.espera else llega
+        golpe = entre((self.m - 0.56) / 0.44, 0.0, 1.0) if self.espera else entre((self.t - 0.58) / 0.16, 0.0, 1.0)
         p.setOpacity(aparece)
         crece = 1 + 0.12 * math.sin(math.pi * golpe)
         g = QRectF(globo.center().x() - lado * crece / 2, globo.center().y() - lado * crece / 2, lado * crece, lado * crece)
         dibujar(p, "whatsapp", g, "white", 1.0, math.sin(math.pi * golpe))
-        if self.hoja is not None and 0 < vuelo < 1:
+        if self.hoja is not None and self.espera and llega > 0 and vuelo < 1:      # se posa en su orilla, y de ahí entra
+            a, u = frena(llega), vuelo * vuelo
+            de = QPointF(self.width() * 0.92, y - grande * 0.5)
+            posada = QPointF(globo.right() + lado * 0.04, globo.top() + lado * 0.2)
+            c = de + (posada - de) * a - QPointF(0, math.sin(math.pi * a) * grande * 0.4)
+            c = c + (globo.center() - c) * u - QPointF(0, math.sin(math.pi * vuelo) * lado * 0.62)
+            h = lado * (1.5 - 0.66 * a) * (1 - 0.6 * u)
+            w = h * self.hoja.width() / max(1, self.hoja.height())
+            p.save()
+            p.setOpacity(min(1.0, llega * 6) * (1 - max(0.0, u - 0.8) / 0.2))
+            p.translate(c)
+            p.rotate(12 - 3 * a - 24 * u + (7 * math.sin(4 * math.pi * self._bota) * (1 - self._bota) if vuelo <= 0 else 0))
+            p.drawPixmap(QRectF(-w / 2, -h / 2, w, h), self.hoja, QRectF(self.hoja.rect()))
+            p.restore()
+        elif self.hoja is not None and not self.espera and 0 < vuelo < 1:
             u = vuelo * vuelo * (3 - 2 * vuelo)
             x0, y0 = self.width() * 0.92, y - grande * 0.5
             cx = x0 + (globo.center().x() - x0) * u
@@ -116,7 +143,7 @@ class _Listo(QWidget):
             p.setBrush(QColor(estilo.MANGO))
             p.drawEllipse(c, s / 2, s / 2)
             dibujar(p, "hecho", QRectF(c.x() - s * 0.29, c.y() - s * 0.29, s * 0.58, s * 0.58), estilo.TINTA,
-                    entre((self.t - 0.62) / 0.22, 0.0, 1.0))
+                    golpe if self.espera else entre((self.t - 0.62) / 0.22, 0.0, 1.0))
         # cuánto falta: el anillo y la cantidad
         a = entre((self.t - 0.62) / 0.3, 0.0, 1.0)
         if self.falta > 0 and a > 0:
@@ -230,6 +257,10 @@ class PaginaFrase(QWidget):
         self.b_cal.setFocusPolicy(Qt.NoFocus)
         self.b_cal.clicked.connect(self._calendario)
         self.b_cal.hide()
+        self.b_agenda = Boton("Agenda", "suave", parent=self, dibujo="agenda")
+        self.b_agenda.clicked.connect(self.volver)
+        self.b_agenda.hide()
+        self.enviado, self._mandando = False, False      # el comprobante de «Listo.» / recién se tocó «Enviar»
         self.generando = False           # desde que se toca el botón hasta que quedó guardado (o falló)
         self._fecha_activa = None
         self._marca_t, self.sin_marca = 1.0, False      # el dibujo enorme del fondo: 0 abajo, 1 en su sitio
@@ -342,7 +373,7 @@ class PaginaFrase(QWidget):
             px = min(px * 1.12, self.ancho_texto / 14.2)
             self.x0 = margen + (libre - self.ancho_texto) * 0.5      # pantallas muy anchas: todo junto, al centro
         self.boton.escalar(max(17, round(37 * k)))
-        for b in (self.b_ver, self.b_cal, *self._todos_secundarios()):
+        for b in (self.b_ver, self.b_cal, self.b_agenda, *self._todos_secundarios()):
             b.escalar(max(15, round(28 * k)))
         abajo = H - max(22, round(76 * k))
         self.y_botones = abajo - self.boton.height()
@@ -536,6 +567,42 @@ class PaginaFrase(QWidget):
             pass
         self._poner_boton()
         aviso(self, "error", "No se guardó: toca otra vez", str(error), 9000)
+
+    # ---------- enviar ----------
+    def _enviar(self, telefono, texto, ruta=None, mitad=None, al_salir=None):
+        """El chat de ese teléfono en WhatsApp Web, con el mensaje escrito y el comprobante puesto (ver enviar.py). Mandarlo es
+        cosa de la persona. En «Listo.» la hoja entra primero al globo."""
+        num = enviar.numero(telefono)
+        if self._mandando:
+            return
+        if not num:
+            return aviso(self, "warning", "Ese teléfono no sirve")
+        self._mandando = True
+        self.vida.callar(3.0)
+
+        def salir():
+            enviar.mandar(num, texto, ruta, mitad, self._como_quedo)
+            if al_salir:
+                al_salir()
+            QTimer.singleShot(450, self, self._ya_salio)       # (un doble clic no toca también lo que aparece ahí)
+        antes = salir
+        if ruta and sys.platform != "win32":                   # aquí no se puede pegar solo: se dice antes de irse
+            aviso(self, "info", "Pégalo en el chat con ⌘V", "", 12000)
+            antes = lambda: QTimer.singleShot(1300, self, salir)
+        if self.estado == "listo" and self.isVisible():
+            self.listo.mandar(antes)
+        else:
+            antes()
+
+    def _ya_salio(self):
+        self._mandando = False
+
+    def _como_quedo(self, como, copiada):
+        if como == "puesto":
+            return
+        aviso(self, "warning", "¿Se fue sin la imagen?",
+              "Ya está copiada: pégala en el chat con Ctrl+V" if copiada else "Toca «Enviar» otra vez", 15000)
+        QApplication.alert(self.window())
 
     def hoja(self, pantalla=None):
         """El comprobante que se ve, en chiquito (para que vuele a WhatsApp). pantalla: ya reducido, si se tiene."""
