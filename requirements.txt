@@ -1,0 +1,9 @@
+# Librerias del programa (versiones probadas en diciembre de 2026, con Python 3.14).
+# Instalar o actualizar:  python -m pip install --upgrade -r requirements.txt
+PySide6>=6.12.1
+PySide6-Fluent-Widgets>=1.11.3
+Pillow>=13.0.0
+pywin32>=312; sys_platform == "win32"
+# Solo para compilar los instaladores
+pyinstaller>=6.22.3
+dmgbuild>=2.0.0; sys_platform == "darwin"

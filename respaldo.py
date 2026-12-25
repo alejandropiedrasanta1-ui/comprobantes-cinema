@@ -9,11 +9,14 @@ Nunca borra nada del respaldo y nunca detiene el programa: si falla, solo lo avi
 import os
 import shutil
 import sqlite3
+import threading
 import traceback
 from contextlib import closing
 from pathlib import Path
 
 import rutas
+
+_candado = threading.Lock()     # el respaldo al abrir va en su hilo: que no se cruce con el de un comprobante
 
 
 def carpeta(cfg):
@@ -21,16 +24,25 @@ def carpeta(cfg):
     return Path(c) if c else None
 
 
+def copiar_base(destino):
+    """Copia consistente de historial.db aunque este programa o Cinema Reservas la estén escribiendo (API de
+    respaldo de SQLite). Se arma aparte y se cambia de una vez: nunca queda una copia a medias."""
+    if not rutas.BASE_DATOS.exists():      # (sin esto SQLite crearía un historial vacío)
+        raise FileNotFoundError("Todavía no hay historial de clientes que copiar.")
+    destino = Path(destino)
+    temporal = destino.with_name(destino.name + ".tmp")
+    temporal.unlink(missing_ok=True)       # (una copia anterior que se cortó)
+    with closing(sqlite3.connect(rutas.BASE_DATOS)) as origen, closing(sqlite3.connect(temporal)) as copia:
+        origen.backup(copia)
+    os.replace(temporal, destino)
+
+
 def _copiar_historial(destino):
     if not rutas.BASE_DATOS.exists():
         return
     datos = destino / "DATOS"
     datos.mkdir(parents=True, exist_ok=True)
-    temporal = datos / "historial.db.tmp"
-    # copia consistente aunque el programa esté escribiendo (API de respaldo de SQLite)
-    with closing(sqlite3.connect(rutas.BASE_DATOS)) as origen, closing(sqlite3.connect(temporal)) as copia:
-        origen.backup(copia)
-    os.replace(temporal, datos / "historial.db")
+    copiar_base(datos / "historial.db")
 
 
 def _copiar_jpg(ruta, destino):
@@ -57,11 +69,11 @@ def guardar(cfg, ruta_jpg=None):
     if not destino:
         return None
     try:
-        if not destino.exists():
-            destino.mkdir(parents=True)
-        if ruta_jpg:
-            _copiar_jpg(ruta_jpg, destino)
-        _copiar_historial(destino)
+        with _candado:
+            destino.mkdir(parents=True, exist_ok=True)
+            if ruta_jpg:
+                _copiar_jpg(ruta_jpg, destino)
+            _copiar_historial(destino)
         return None
     except Exception as e:
         traceback.print_exc()

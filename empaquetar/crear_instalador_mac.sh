@@ -51,6 +51,7 @@ plutil -lint "$INST/Contents/Info.plist"
 OCULTA="$TMP/.Comprobantes Cinema.app"
 ditto "$APP" "$OCULTA"
 cp ../recursos/icono.png "$INST/Contents/Resources/icono.png"
+cp ../recursos/fuentes/ClashDisplay-Variable.ttf ../recursos/fuentes/Poppins-SemiBold.ttf windows/comprobante.jpg "$INST/Contents/Resources/"
 ICONO=$(find "$APP/Contents/Resources" -maxdepth 1 -name "*.icns" | head -1)
 if [ -n "$ICONO" ]; then cp "$ICONO" "$INST/Contents/Resources/AppIcon.icns"; fi
 

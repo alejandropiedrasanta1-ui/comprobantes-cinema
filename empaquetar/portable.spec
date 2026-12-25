@@ -9,9 +9,7 @@ datas = [
     (str(RAIZ / "config_default.json"), "."),
     (str(RAIZ / "empaquetar" / "portable.flag"), "."),
     (str(RAIZ / "recursos" / "icono.png"), "recursos"),
-    (str(RAIZ / "recursos" / "ilustracion_vacio.png"), "recursos"),
     (str(RAIZ / "recursos" / "iconos"), "recursos/iconos"),
-    (str(RAIZ / "recursos" / "ilustracion_vacio_claro.png"), "recursos"),
 ]
 # El diseño del comprobante (lo dibuja el programa, sin PhotoCraft): fondo, íconos y medidas, y las letras.
 # El PSD (90 MB) ya no va en el instalador: solo sirve para exportar este diseño en desarrollo.

@@ -6,6 +6,8 @@
   python generador.py --prueba-vivo CARPETA
                                             prueba la vista en vivo escribiendo como un usuario
                                             y mide cuánto tarda cada cambio en verse
+  python generador.py --mudar INFORME [ANTERIOR]
+                                            pasa los datos de una instalación anterior a esta carpeta
 """
 import sys
 import traceback
@@ -43,13 +45,16 @@ def _verificar():
     import app
     qa = QApplication(sys.argv)
     ventana = app.Ventana(motor.cargar_config())
+    for pagina in (ventana.paquetes, ventana.ajustes):     # se arman al verse: aquí, completas, para probarlas
+        while pagina.armar_un_paso():
+            pass
     print("OK interfaz:", [ventana.stackedWidget.widget(i).objectName() for i in range(ventana.stackedWidget.count())])
     ventana.close()
     qa.quit()
     return 0
 
 
-def _capturas(carpeta):
+def _capturas(carpeta, solo=None):
     """Abre la ventana con datos de ejemplo inventados y guarda una imagen de cada pantalla."""
     import tempfile
     from PySide6.QtCore import QDate, QEventLoop, QLocale, QTimer, QTranslator, QLibraryInfo
@@ -64,10 +69,17 @@ def _capturas(carpeta):
     carpeta.mkdir(parents=True, exist_ok=True)
     rutas.BASE_DATOS = Path(tempfile.mkdtemp()) / "ejemplo.db"
     hoy = date.today()
-    ejemplos = [("María y José", "Boda", "COMPLETO", "Hotel Casa Santo Domingo", 70, 3500, [600]),
-                ("Valeria López", "XV años", "INTERMEDIO", "Salón Los Arcos", 25, 2200, [600, 800]),
+    ejemplos = [("Valeria López", "XV años", "INTERMEDIO", "Salón Los Arcos", 25, 2200, [600, 800]),
                 ("Daniel y Sofía", "Boda", "PREMIUM", "Finca El Zapote", 45, 5200, [600, 4600]),
-                ("Ana y Carlos", "Boda", "ESENCIAL", "Antigua Guatemala", 110, 1500, [600])]
+                ("María y José", "Boda", "COMPLETO", "Hotel Casa Santo Domingo", 70, 3500, [600]),
+                ("Convención Anual de Farmacias", "Conferencia", "", "Hotel Camino Real", 81, 4000, []),
+                ("Ana y Carlos", "Boda", "ESENCIAL", "Antigua Guatemala", 110, 1500, [600]),
+                ("Fernanda Alejandra Castellanos", "Quinceañera", "", "Jardines de San Isidro", 140, 3000, [500]),
+                ("Lucía y Andrés", "Boda", "COMPLETO", "Finca La Azotea", 171, 3500, [1000]),
+                ("Regina Morales", "XV años", "PREMIUM", "Salón Real", 233, 5200, [2600]),
+                ("Paola y Ricardo", "Boda", "COMPLETO", "Villa Flor", 402, 3500, [600]),
+                ("Karla y Luis", "Boda", "ESENCIAL", "Mixco", -12, 1500, [600]),
+                ("Sofía Martínez", "XV años", "COMPLETO", "Zona 10", -40, 3500, [600, 2900])]
     from datetime import timedelta
     for nombre, evento, paquete, lugar, dias, total, pagos in ejemplos:
         cid = registro.nuevo_cliente(nombre, "+502 5555 0000", evento, paquete, lugar, hoy + timedelta(days=dias), total)
@@ -88,14 +100,16 @@ def _capturas(carpeta):
         lazo.exec()
 
     app.configurar_letra()
+    captura = str(rutas.recurso("recursos/icono.png"))
     # (tema, tamaño): monitor grande, laptop / MacBook Air y la ventana más chica permitida
-    tamanos = [("Oscuro", "", (1380, 880)), ("Oscuro", "_laptop", (1180, 700)), ("Oscuro", "_chica", app.MINIMO),
-               ("Claro", "", (1380, 880))]
+    tamanos = [("Claro", "", (1500, 940)), ("Claro", "_laptop", (1180, 700)), ("Claro", "_chica", app.MINIMO), ("Claro", "_ancha", (2293, 902)),
+               ("Oscuro", "", (1500, 940))]
     for tema, sufijo, tam in tamanos:
+        if solo not in (None, (tema + sufijo).lower()):
+            continue
         aplicar_tema(tema)
         setThemeColor(QColor(app.COLOR_MARCA))
         v = app.Ventana(cfg, revisar=False)
-        v.setMicaEffectEnabled(False)   # con Mica (Windows 11) el fondo lo pinta Windows y no sale en la imagen
         v.setMinimumSize(*app.MINIMO)
         v.resize(*tam)
         v.move(60, 60)
@@ -104,31 +118,52 @@ def _capturas(carpeta):
         v.activateWindow()
         esperar(1500)
         n = v.nuevo
-        n.festejado.setText("María y José")
-        n.lugar.setText("Hotel Casa Santo Domingo, Antigua")
-        n.telefono.setText("+502 5555 0000")
-        n.fecha_evento.setDate(QDate.currentDate().addDays(70))
-        n.elegir_paquete("COMPLETO")
-        n.extras = [("cabina360", 1)]       # un extra de ejemplo: se ve su ficha y el total con el extra
-        n._poner_extras()
-        paginas = [("1_nuevo", lambda: n.abrir_bloque(n.b1)), ("2_paquete", lambda: n.abrir_bloque(n.b2)),
-                   ("3_clientes", lambda: v.switchTo(v.historial)), ("4_paquetes", lambda: v.switchTo(v.paquetes)),
-                   ("5_ajustes", lambda: v.switchTo(v.ajustes))]
-        if tema == "Claro":
-            paginas = paginas[:1] + paginas[2:3]
-        elif sufijo:
-            paginas = [paginas[0], ("1b_vista", lambda: n._ver_vista(True)), paginas[2], paginas[3], paginas[4]]
-        for nombre, accion in paginas:
-            accion()
-            if nombre == "3_clientes":
-                esperar(400)
-                v.historial.tabla.selectRow(1)
-            esperar(1200)
+
+        def foto(nombre):
             archivo = carpeta / f"{nombre}_{tema.lower()}{sufijo}.png"
             v.grab().save(str(archivo))  # la ventana completa, aunque la pantalla sea más chica
             print("captura:", archivo.name)
+
+        def llenar():
+            n.festejado.setText("María y José")
+            n.fecha_evento.setDate(QDate.currentDate().addDays(70))
+            n.lugar.setText("Hotel Casa Santo Domingo")
+            n.telefono.setText("5555 0000")
+            n.zona.usar(captura)
+        foto("1_agenda")
+        v._abrir_nuevo()
+        esperar(1500)
+        foto("2_nuevo_vacio")
+        llenar()
+        n.abrir_paquetes()
+        n.elegir_paquete("COMPLETO")
+        esperar(1100)
+        foto("3_paquetes_nuevo")
+        n.cerrar_paquetes()
+        n.extras = [("cabina360", 1)]       # un extra de ejemplo: se ve en la frase y en el total
+        n._poner_extras()
+        esperar(1500)
+        foto("4_nuevo_lleno")
+        if sufijo == "_chica":
+            n.ver_comprobante(True)
+            esperar(700)
+            foto("4b_comprobante")
+        v.volver()
+        esperar(1500)
+        for nombre, quien in (("5_debe", "Valeria López"), ("6_pagado", "Daniel y Sofía"),
+                              ("7_otro_evento", "Convención Anual de Farmacias")):
+            i = next(i for i, x in enumerate(v.agenda.tira.clientes) if x.festejado == quien)
+            v.agenda.tira._abrir(i)
+            esperar(1700)
+            foto(nombre)
+            v.volver()
+            esperar(1400)
+        for nombre, pagina in (("8_paquetes", v.paquetes), ("9_ajustes", v.ajustes)):
+            v.switchTo(pagina)
+            esperar(1200)
+            foto(nombre)
         v.close()
-        esperar(500)
+        esperar(400)
     return 0
 
 
@@ -140,7 +175,7 @@ def _prueba_vivo(carpeta, cli=None):   # (cli: ya no se usa)
     import statistics
     import tempfile
     import time
-    from PySide6.QtCore import QEventLoop, QTimer
+    from PySide6.QtCore import QEventLoop, Qt, QTimer
     from PySide6.QtWidgets import QApplication
     import app
 
@@ -172,33 +207,38 @@ def _prueba_vivo(carpeta, cli=None):   # (cli: ya no se usa)
 
     # Cada vista que empieza se anota con los datos que lleva; al verse, cuánto tardó.
     pedidas, vistas = [], []
-    orig_render, orig_lista, orig_fallo = n._render_vista, n._vista_lista, n._vista_fallo
+    vista = n.vista
+    orig_render, orig_lista, orig_fallo = vista.dibujar, vista._llego, vista._no_salio
 
     def render():
-        antes = n.n_vista
+        antes = vista.n
         orig_render()
-        if n.n_vista != antes:
-            pedidas.append((reloj(), n.festejado.text(), n.lugar.text(), n.paquete, n.zona.ruta, n.zoom))
+        if vista.n != antes:
+            pedidas.append((reloj(), n.festejado.text(), n.lugar.text(), n.paquete, n.zona.ruta, vista.zoom))
 
-    def lista(ruta):
+    def lista(num, imagen):
         # (en Mac la primera vista puede salir antes de empezar a medir: cuenta desde el inicio)
         inicio, *datos = pedidas.pop(0) if pedidas else (0.0, n.festejado.text(), n.lugar.text(), n.paquete,
-                                                         n.zona.ruta, n.zoom)
+                                                         n.zona.ruta, vista.zoom)
         vistas.append((reloj(), reloj() - inicio, *datos))
-        orig_lista(ruta)
+        orig_lista(num, imagen)
 
-    def fallo(msg):
+    def fallo(num, msg):
         if pedidas:
             pedidas.pop(0)
         errores.append(msg)
         anotar(f"  ERROR en la vista: {msg.splitlines()[0]}")
-        orig_fallo(msg)
+        orig_fallo(num, msg)
 
-    n._render_vista, n._vista_lista, n._vista_fallo = render, lista, fallo
-    n.temporizador.timeout.disconnect()
-    n.temporizador.timeout.connect(n._render_vista)
-    n.tope_vista.timeout.disconnect()
-    n.tope_vista.timeout.connect(n._render_vista)
+    vista.dibujar, vista._llego, vista._no_salio = render, lista, fallo
+    for reloj_vista in (vista.temporizador, vista.tope):
+        reloj_vista.timeout.disconnect()
+        reloj_vista.timeout.connect(render)
+    vista._motor.lista.disconnect()
+    vista._motor.lista.connect(lista, Qt.QueuedConnection)
+    vista._motor.fallo.disconnect()
+    vista._motor.fallo.connect(fallo, Qt.QueuedConnection)
+    v._abrir_nuevo()
 
     def hasta_ver(condicion, limite=60):
         """Espera a que se vea una vista que cumpla la condición; devuelve el momento o None."""
@@ -247,10 +287,11 @@ def _prueba_vivo(carpeta, cli=None):   # (cli: ya no se usa)
             anotar(f"{nombre}: visible en {1000 * (visto - inicio):.0f} ms")
 
     anotar(f"Vista en vivo · {sys.platform} · dibujo propio (sin PhotoCraft)")
-    visto = reloj() if n.vista_ruta else hasta_ver(lambda vi: True, 120)   # (ya se veía: salió al abrir)
+    visto = reloj() if vista.hay else hasta_ver(lambda vi: True, 120)   # (ya se veía: salió al abrir)
     anotar(f"Primera vista al abrir: {visto:.1f} s" if visto else "Primera vista al abrir: NO SE VIO")
     if not visto:
         errores.append("primera vista")
+    esperar(700)          # (la cortina)
     foto("0_inicio")
     anotar("Nombre, escribiendo normal (8 letras/s):")
     escribir(n.festejado, "Marta Alejandra y José Pérez", 125)
@@ -264,28 +305,27 @@ def _prueba_vivo(carpeta, cli=None):   # (cli: ya no se usa)
     im.save(imagen)
     paso("Poner la captura del pago", lambda: n.zona.usar(str(imagen)), lambda vi: vi[5] == str(imagen))
     foto("2_captura")
-    otro = [p for p in cfg["paquetes"] if p != n.paquete][-1]
+    otro = list(cfg["paquetes"])[-1]
     paso(f"Cambiar al paquete {otro}", lambda: n.elegir_paquete(otro), lambda vi: vi[4] == otro)
     anotar("Nombre en el paquete nuevo:")
     escribir(n.festejado, "Daniel y Sofía", 125)
     foto("3_paquete")
-    paso("Zoom (vista más grande y nítida)", n._alternar_zoom, lambda vi: vi[6] > 1)
+    paso("Zoom (vista más grande y nítida)", vista.alternar_zoom, lambda vi: vi[6] > 1)
     foto("4_zoom")
-    n._alternar_zoom()
+    vista.alternar_zoom()
     esperar(800)
-    v.resize(1380, 880)
+    v.resize(1500, 940)
     esperar(300)
-    if n.pix and max(n.pix.width(), n.pix.height()) + 48 < n._lado_vista():
+    if vista.pix and max(vista.pix.width(), vista.pix.height()) + 48 < vista._lado():
         paso("Agrandar la ventana (vista más nítida)", lambda: None, lambda vi: True)
     esperar(500)
     foto("5_ventana_grande")
-    if n.vista_ruta:   # la vista vive en memoria: se guarda como al abrirla afuera
-        import shutil
-        shutil.copy(n._archivo_actual(), carpeta / "vivo_ultima_vista.jpg")
+    if vista.pix:
+        motor.guardar_jpg(vista.pix, carpeta / "vivo_ultima_vista.jpg", 90)
     anotar(f"Errores: {len(errores)}")
     anotar("RESULTADO: " + ("OK" if not errores else "FALLÓ · " + " · ".join(errores)))
     (carpeta / "vista_en_vivo.txt").write_text("\n".join(lineas), encoding="utf-8")
-    while n.vista_trabajo and n.vista_trabajo.isRunning():
+    while vista.isRunning():
         esperar(50)
     v.close()
     return 0 if not errores else 1
@@ -296,8 +336,11 @@ if __name__ == "__main__":
         sys.exit(_verificar())
     if len(sys.argv) in (3, 5) and sys.argv[1] == "--prueba-vivo":
         sys.exit(_prueba_vivo(sys.argv[2], sys.argv[4] if len(sys.argv) == 5 and sys.argv[3] == "--cli" else None))
-    if len(sys.argv) == 3 and sys.argv[1] == "--capturas":
-        sys.exit(_capturas(sys.argv[2]))
+    if len(sys.argv) in (3, 4) and sys.argv[1] == "--capturas":     # (4.º: solo claro, claro_laptop, claro_chica, claro_ancha u oscuro)
+        sys.exit(_capturas(*sys.argv[2:]))
+    if len(sys.argv) in (3, 4) and sys.argv[1] == "--mudar":       # lo usa el instalador (ver mudanza.py)
+        import mudanza
+        sys.exit(mudanza.principal(*sys.argv[2:]))
     if len(sys.argv) == 3 and sys.argv[1] == "--autoprueba":
         try:
             import pyi_splash
