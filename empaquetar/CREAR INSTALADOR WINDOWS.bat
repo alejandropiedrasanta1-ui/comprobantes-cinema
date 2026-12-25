@@ -3,8 +3,8 @@ rem Crea en COMPROBANTE\INSTALADOR:
 rem   - Instalar Comprobantes Cinema (Windows) X.exe
 rem (La version portable, un solo .exe que no se instala, se crea aparte si hace falta:
 rem    python -m PyInstaller --distpath dist-portable portable.spec)
-rem Requisitos: Python con PySide6, PySide6-Fluent-Widgets, Pillow y PyInstaller.
-rem El instalador es propio (como el de CineSlide): windows\instalador_windows.cs, se compila con el
+rem Requisitos: Python y las librerias:  python -m pip install --upgrade -r requirements.txt
+rem El instalador es propio: windows\instalador_windows.cs, se compila con el
 rem csc.exe de .NET Framework que ya trae Windows; no hace falta Inno Setup.
 cd /d "%~dp0"
 set "SALIDA=..\..\INSTALADOR"
@@ -12,7 +12,7 @@ set "SALIDA=..\..\INSTALADOR"
 echo [1/2] Empaquetando el programa...
 python -m PyInstaller --noconfirm --clean --distpath dist --workpath build comprobantes.spec || goto error
 
-echo [2/2] Creando el instalador (ventana propia, como CineSlide)...
+echo [2/2] Creando el instalador ...
 set "PS=powershell"
 where pwsh >nul 2>nul && set "PS=pwsh"
 %PS% -NoProfile -ExecutionPolicy Bypass -File "windows\construir_instalador.ps1" -Dist "dist\Comprobantes Cinema" -Salida "%SALIDA%" || goto error

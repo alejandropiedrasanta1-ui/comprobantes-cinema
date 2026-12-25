@@ -20,7 +20,7 @@ import traceback
 from pathlib import Path
 
 from PySide6.QtCore import QTimer
-from PySide6.QtGui import QCursor, QImage
+from PySide6.QtGui import QImage
 
 EXT_IMAGEN = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".heic", ".tif", ".tiff")
 CARPETA = Path(tempfile.gettempdir()) / "Comprobantes Cinema - capturas"

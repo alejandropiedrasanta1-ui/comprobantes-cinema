@@ -1,125 +1,106 @@
-"""Dibuja el fondo de la ventana del .dmg de Mac («Doble clic para instalar»), como el de CineSlide.
+"""Dibuja el fondo de la ventana del .dmg de Mac, con el diseño del programa y casi sin texto: la carpeta, lo que va a
+quedar adentro y un puntero que hace doble clic.
 
-Genera fondo.png (660x400) y fondo@2x.png (1320x800) junto a este archivo. Se ejecuta en Windows (usa Segoe UI)
-y las imágenes se guardan en el repositorio; la Mac solo las une en fondo.tiff con tiffutil.
-El ícono «Instalar Comprobantes» queda centrado en (330, 200) (dmg_ajustes.py) y Finder escribe su nombre
-unos 84 px más abajo, sobre la píldora roja.
-"""
-import math
-import random
+Genera fondo.png (660x400) y fondo@2x.png (1320x800) junto a este archivo. Las imágenes se guardan en el
+repositorio; la Mac solo las une en fondo.tiff con tiffutil. El ícono «Instalar Comprobantes» queda centrado en
+(330, 200) (dmg_ajustes.py) y Finder escribe su nombre unos 84 px más abajo, sobre la píldora."""
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 AQUI = Path(__file__).resolve().parent
-K = 2                                   # se dibuja al doble y se reduce para la versión normal
-W, H = 660 * K, 400 * K
-CX, CY, R = 330 * K, 200 * K, 80 * K    # centro del ícono y radio del anillo
-FUENTES = Path("C:/Windows/Fonts")
+RAIZ = AQUI.parent.parent
+K = 2                                   # tamaño «@2x»
+S = 2                                   # y se dibuja al doble de ese, para que los bordes queden suaves
+Z = K * S
+W, H = 660, 400
+BODA, XV, MANGO, TINTA, MENTA = "#0B7A63", "#C81F66", "#FFC93D", "#1B2140", "#A6DDCF"
 
 
 def fuente(nombre, tam):
-    return ImageFont.truetype(str(FUENTES / nombre), int(tam * K))
+    return ImageFont.truetype(str(RAIZ / "recursos" / "fuentes" / nombre), round(tam * Z))
 
 
-def centrado(d, y, texto, f, color, espaciado=0.0):
-    if not espaciado:
-        w = d.textlength(texto, font=f)
-        d.text(((W - w) / 2, y), texto, font=f, fill=color)
-        return
-    anchos = [d.textlength(c, font=f) for c in texto]
-    total = sum(anchos) + espaciado * K * (len(texto) - 1)
-    x = (W - total) / 2
-    for c, a in zip(texto, anchos):
-        d.text((x, y), c, font=f, fill=color)
-        x += a + espaciado * K
+def caja(d, x, y, w, h, r, color):
+    d.rounded_rectangle((x * Z, y * Z, (x + w) * Z, (y + h) * Z), radius=r * Z, fill=color)
 
 
-def linea_mixta(d, y, partes):
-    """Una línea centrada con trozos de distinta fuente/color: [(texto, fuente, color), ...]."""
-    total = sum(d.textlength(t, font=f) for t, f, _ in partes)
-    x = (W - total) / 2
-    for t, f, c in partes:
-        d.text((x, y), t, font=f, fill=c)
-        x += d.textlength(t, font=f)
+def girada(im, pieza, x, y, grados):
+    """Pega una pieza centrada en (x, y), girada."""
+    p = pieza.rotate(-grados, expand=True, resample=Image.BICUBIC)
+    im.alpha_composite(p, (round(x * Z - p.width / 2), round(y * Z - p.height / 2)))
+
+
+def dia(numero, color):
+    im = Image.new("RGBA", (84 * Z, 112 * Z), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    caja(d, 0, 0, 84, 112, 16, color)
+    d.text((42 * Z, 42 * Z), str(numero), font=fuente("ClashDisplay-Variable.ttf", 44), fill="white", anchor="mm")
+    caja(d, 14, 88, 56, 8, 4, "#D9628F")
+    caja(d, 14, 88, 32, 8, 4, MANGO)
+    return im
+
+
+def comprobante():
+    im = Image.new("RGBA", (92 * Z, 128 * Z), (0, 0, 0, 0))
+    caja(ImageDraw.Draw(im), 0, 0, 92, 128, 6, "white")
+    foto = Image.open(RAIZ / "empaquetar" / "windows" / "comprobante.jpg").convert("RGBA")
+    im.paste(foto.resize((86 * Z, 122 * Z), Image.LANCZOS), (3 * Z, 3 * Z))
+    return im
+
+
+def copias():
+    im = Image.new("RGBA", (96 * Z, 120 * Z), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    caja(d, 14, 0, 80, 108, 9, MANGO)
+    caja(d, 2, 10, 80, 108, 9, "white")
+    for j in range(4):
+        caja(d, 15, 27 + j * 19, 34 if j == 0 else 54, 10 if j == 0 else 7, 3.5, TINTA if j == 0 else "#D6D9E3")
+    return im
 
 
 def fondo():
-    im = Image.new("RGB", (W, H))
-    px = im.load()
-    a, b = (58, 12, 17), (12, 9, 10)                     # rojo vino arriba a la izquierda → casi negro
-    for y in range(H):
-        for x in range(W):
-            t = min(1.0, (x / W) * 0.45 + (y / H) * 0.75)
-            px[x, y] = tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
-    im = im.convert("RGBA")
-
-    # resplandor detrás del ícono y una luz cálida en la esquina
-    luz = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    dl = ImageDraw.Draw(luz)
-    dl.ellipse((CX - 150 * K, CY - 150 * K, CX + 150 * K, CY + 150 * K), fill=(224, 38, 43, 70))
-    dl.ellipse((W - 170 * K, H - 150 * K, W + 90 * K, H + 110 * K), fill=(255, 154, 61, 34))
-    im.alpha_composite(luz.filter(ImageFilter.GaussianBlur(60 * K)))
-
-    # partículas (siempre las mismas)
-    rnd = random.Random(7)
-    capa = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    dc = ImageDraw.Draw(capa)
-    for _ in range(46):
-        x, y = rnd.uniform(0, W), rnd.uniform(0, H)
-        if math.hypot(x - CX, y - CY) < (R + 20 * K):
-            continue
-        if 80 * K < x < 580 * K and (y < 100 * K or y > 262 * K):      # sin puntos sobre los textos ni la píldora
-            continue
-        r = rnd.choice((1.0, 1.4, 1.8, 2.4)) * K
-        col = rnd.choice(((255, 255, 255), (255, 110, 110), (255, 170, 90)))
-        dc.ellipse((x - r, y - r, x + r, y + r), fill=col + (rnd.randint(60, 150),))
-    im.alpha_composite(capa.filter(ImageFilter.GaussianBlur(0.4 * K)))
-
-    # anillo alrededor del ícono: degradado coral → rojo → naranja
-    anillo = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    da = ImageDraw.Draw(anillo)
-    colores = [(255, 90, 95), (224, 38, 43), (255, 154, 61), (255, 90, 95)]
-    pasos = 720
-    for i in range(pasos):
-        t = i / pasos
-        seg = min(int(t * 3), 2)
-        u = t * 3 - seg
-        c = tuple(int(colores[seg][j] + (colores[seg + 1][j] - colores[seg][j]) * u) for j in range(3))
-        a0 = -90 + 360 * t
-        da.arc((CX - R, CY - R, CX + R, CY + R), a0, a0 + 360 / pasos + 0.6, fill=c + (255,), width=int(2.6 * K))
-    brillo = anillo.filter(ImageFilter.GaussianBlur(6 * K))
-    im.alpha_composite(brillo)
-    im.alpha_composite(anillo)
-
-    # píldora roja debajo del nombre del ícono (Finder lo escribe en negro o en blanco según el modo: se leen los dos)
-    pil = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    pw, ph, py = 104 * K, 15 * K, 283 * K
-    mascara = Image.new("L", (W, H), 0)
-    ImageDraw.Draw(mascara).rounded_rectangle((CX - pw, py - ph, CX + pw, py + ph), radius=ph, fill=255)
-    grad = Image.new("RGBA", (W, H))
-    gp = ImageDraw.Draw(grad)
-    for x in range(CX - pw, CX + pw + 1):
-        u = (x - (CX - pw)) / (2 * pw)
-        gp.line((x, py - ph, x, py + ph), fill=(int(255 - 23 * u), int(98 - 46 * u), int(102 - 44 * u), 255))
-    pil.paste(grad, (0, 0), mascara)
-    sombra = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    ImageDraw.Draw(sombra).rounded_rectangle((CX - pw, py - ph + 3 * K, CX + pw, py + ph + 3 * K), radius=ph,
-                                             fill=(0, 0, 0, 110))
-    im.alpha_composite(sombra.filter(ImageFilter.GaussianBlur(5 * K)))
-    im.alpha_composite(pil)
-
-    # Minimalista: el nombre, el ícono y una instrucción; abajo, muy tenue, qué hacer si macOS lo bloquea
+    im = Image.new("RGBA", (W * Z, H * Z), BODA)
     d = ImageDraw.Draw(im)
-    blanco, suave, tenue = (246, 242, 242), (205, 192, 192), (128, 114, 114)
-    centrado(d, 42 * K, "Comprobantes", fuente("segoeuisl.ttf", 30), blanco)
-    centrado(d, 318 * K, "Doble clic para instalar", fuente("segoeui.ttf", 15), suave)
-    centrado(d, 372 * K, "¿No abre?  Ajustes › Privacidad y seguridad › Abrir igualmente", fuente("segoeui.ttf", 10), tenue)
-    return im.convert("RGB")
+    # la carpeta: atrás, lo que asoma y la tapa
+    caja(d, 178, 70, 126, 80, 20, MENTA)
+    caja(d, 178, 94, 304, 226, 22, MENTA)
+    girada(im, dia(18, XV), 240, 92, -9)
+    girada(im, comprobante(), 326, 82, 4)
+    girada(im, copias(), 412, 96, 12)
+    sombra = Image.new("RGBA", im.size, (0, 0, 0, 0))
+    ImageDraw.Draw(sombra).ellipse((176 * Z, 312 * Z, 484 * Z, 336 * Z), fill=(27, 33, 64, 70))
+    im.alpha_composite(sombra.filter(ImageFilter.GaussianBlur(3 * Z)))
+    d = ImageDraw.Draw(im)
+    a, b, y0, y1, r = 152, 165, 126, 324, 22             # tapa: medio ancho abajo y arriba, y de dónde a dónde
+    tapa = Image.new("L", im.size, 0)
+    t = ImageDraw.Draw(tapa)
+    t.polygon([((330 - b) * Z, y0 * Z), ((330 + b) * Z, y0 * Z), ((330 + a) * Z, y1 * Z), ((330 - a) * Z, y1 * Z)], fill=255)
+    tapa = tapa.filter(ImageFilter.GaussianBlur(r * Z / 2.2)).point(lambda v: 255 if v > 127 else 0)
+    tapa = tapa.filter(ImageFilter.GaussianBlur(S * 0.7))
+    im.paste(Image.new("RGBA", im.size, "white"), (0, 0), tapa)
+    d = ImageDraw.Draw(im)
+    # píldora debajo del nombre del ícono (Finder lo escribe en negro o en blanco según el modo: se leen los dos)
+    caja(d, 226, 268, 208, 30, 15, XV)
+    # el puntero, con las ondas de dos clics
+    for radio, alfa in ((30, 60), (19, 110)):
+        onda = Image.new("RGBA", im.size, (0, 0, 0, 0))
+        ImageDraw.Draw(onda).ellipse(((396 - radio) * Z, (232 - radio) * Z, (396 + radio) * Z, (232 + radio) * Z),
+                                     outline=(27, 33, 64, alfa), width=round(3.4 * Z))
+        im.alpha_composite(onda)
+    d = ImageDraw.Draw(im)
+    flecha = [(0, 0), (0, 19), (4.6, 15), (7.6, 21.6), (11, 20), (8.1, 13.7), (14, 13.4)]
+    puntos = [((396 + x * 1.7) * Z, (232 + y * 1.7) * Z) for x, y in flecha]
+    d.line(puntos + puntos[:2], fill="white", width=round(5 * Z), joint="curve")
+    d.polygon(puntos, fill=TINTA)
+    # lo único escrito: qué hacer si macOS lo bloquea (no está firmado por Apple)
+    d.text((330 * Z, 372 * Z), "¿No abre?  Ajustes › Privacidad y seguridad › Abrir igualmente",
+           font=fuente("Poppins-Medium.ttf", 11.5), fill="#DDF3EC", anchor="mm")
+    return im.convert("RGB").resize((W * K, H * K), Image.LANCZOS)
 
 
 if __name__ == "__main__":
     grande = fondo()
     grande.save(AQUI / "fondo@2x.png", dpi=(144, 144))
-    grande.resize((W // K, H // K), Image.LANCZOS).save(AQUI / "fondo.png", dpi=(72, 72))
+    grande.resize((W, H), Image.LANCZOS).save(AQUI / "fondo.png", dpi=(72, 72))
     print("fondo.png y fondo@2x.png listos en", AQUI)

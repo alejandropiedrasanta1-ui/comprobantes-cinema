@@ -11,7 +11,7 @@
 import json
 import threading
 from contextlib import closing
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
 
 import motor
@@ -71,6 +71,18 @@ def _paquete(cfg, paquete):
     return None, (p.upper() or "PERSONALIZADO")
 
 
+def para_comprobante(cfg, evento, paquete, servicios=None):
+    """Evento, paquete y servicios como los pide el comprobante. Un cliente que vino de Cinema Reservas puede traer
+    un tipo de evento o un paquete que aquí no existe (o ninguno): igual sale su comprobante."""
+    clave, texto = _paquete(cfg, paquete)
+    d = {"evento": _evento(cfg, evento), "paquete": clave or texto}
+    if not servicios and clave is None:
+        servicios = [["Cobertura del evento", f"({(paquete or 'Paquete personalizado').strip()})", "cobertura"]]
+    if servicios:
+        d["servicios"] = [list(s) for s in servicios]
+    return d
+
+
 def _fecha(txt):
     try:
         return date.fromisoformat(str(txt)[:10])
@@ -89,19 +101,15 @@ def _datos(cfg, c, pago, pagado_hasta):
     fe, fc = _fecha(c["fecha_evento"]), _fecha(pago["fecha"]) or date.today()
     if fe is None:
         return None
-    clave, texto_paquete = _paquete(cfg, c["paquete"])
     servicios = None
     if c["servicios"]:
         try:
             servicios = json.loads(c["servicios"])
         except ValueError:
             servicios = None
-    if not servicios and clave is None:
-        servicios = [["Cobertura del evento", f"({(c['paquete'] or 'Paquete personalizado').strip()})", "cobertura"]]
     total = float(c["total"] or 0)
     d = {
-        "evento": _evento(cfg, c["evento"]),
-        "paquete": clave or texto_paquete,
+        **para_comprobante(cfg, c["evento"], c["paquete"], servicios),
         "festejado": c["festejado"] or "Cliente",
         "lugar": c["lugar"] or "",
         "fecha_evento": fe,
@@ -113,8 +121,6 @@ def _datos(cfg, c, pago, pagado_hasta):
         "saldo": max(total - pagado_hasta, 0),
         "captura": pago["comprobante"],
     }
-    if servicios:
-        d["servicios"] = servicios
     return d
 
 

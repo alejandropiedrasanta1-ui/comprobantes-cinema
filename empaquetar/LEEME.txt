@@ -20,19 +20,23 @@ REQUISITO EN CADA COMPUTADORA
 
 WINDOWS
 -------
-Instalar:  doble clic en  INSTALADOR\Instalar Comprobantes Cinema (Windows) 2.2.3.exe
-           Se abre una ventana con los pasos y la barra de progreso (como el de CineSlide):
-           instala el programa, las fuentes y los accesos directos (escritorio e Inicio),
-           abre Comprobantes y se cierra sola. No pide permisos de administrador.
-           Si ya está instalada esa versión, solo abre el programa.
+Instalar:  doble clic en  INSTALADOR\Instalar Comprobantes Cinema (Windows) X.exe
+           Pregunta en qué disco o carpeta y TODO queda ahí dentro: el programa, los clientes,
+           los comprobantes y las copias. Lo que ya había de una versión anterior se pasa solo.
+           Afuera solo quedan los accesos directos (escritorio e Inicio) y el registro de Windows
+           para desinstalarlo. No pide permisos de administrador ni internet.
+Actualizar: igual; la carpeta donde ya está dice «Aquí está ahora».
+Cambiar de disco: abre el instalador y elige otro: se muda con todo.
 Desinstalar:  Configuración > Aplicaciones > Comprobantes Cinema Productions
-              (el historial de clientes y los comprobantes generados no se borran).
+              (quita el programa; los clientes y comprobantes se quedan en su carpeta).
 
 Volver a crear el instalador (después de cambiar el programa o las plantillas):
   doble clic en  PROGRAMA\empaquetar\CREAR INSTALADOR WINDOWS.bat
-  (necesita Python con PySide6, PySide6-Fluent-Widgets, Pillow y PyInstaller).
-  El instalador es propio: empaquetar\windows\instalador_windows.cs (C#), se compila con el
+  (necesita Python 3.11 o más nuevo y las librerías:  python -m pip install --upgrade -r requirements.txt).
+  El instalador es propio: empaquetar\windows\instalador_windows.cs (C# + WPF), se compila con el
   csc.exe que ya trae Windows y lleva el programa en un .zip pegado al final del .exe.
+  Para ver el diseño sin instalar nada:  instalador.exe "/cuadros=C:\carpeta" /demo=mudar
+  Para probarlo entero sin tocar lo real:  instalador.exe "/prueba=C:\carpeta"
 
 
 MAC
@@ -57,12 +61,14 @@ También se pueden crear en una Mac (con Xcode o «xcode-select --install»): Te
 
 DÓNDE QUEDA CADA COSA
 ---------------------
-  Comprobantes generados:  Documentos\Comprobantes Cinema Productions
-                           (se puede cambiar con «Cambiar carpeta…»)
-  Preferencias:            Windows: %APPDATA%\Comprobantes Cinema Productions\config.json
-                           Mac: ~/Library/Application Support/Comprobantes Cinema Productions/config.json
-  Respaldo automático:     la carpeta elegida en Ajustes > Datos y copias (en esta PC:
-                           PROGRAMA\RESPALDO, con GUARDAR/RESTAURAR .bat)
+  Windows, dentro de la carpeta elegida al instalar:
+    COMPROBANTES\          los JPG
+    DATOS\                 historial.db (clientes y pagos), config.json (ajustes) y temporales
+    COPIAS\                el respaldo automático
+    _internal\ y los .exe  el programa (lo único que cambia al actualizar)
+  Mac: comprobantes en Documentos/Comprobantes Cinema Productions; historial y ajustes en
+       ~/Library/Application Support/Comprobantes Cinema Productions
+  Las carpetas de comprobantes y de copias se pueden cambiar en Ajustes.
   Precios y servicios de cada paquete: PROGRAMA\config_default.json
   Si cambias los servicios, ejecuta  python crear_plantillas.py  (en PROGRAMA)
   y vuelve a crear el instalador.

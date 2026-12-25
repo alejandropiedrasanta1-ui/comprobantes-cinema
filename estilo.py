@@ -1,30 +1,75 @@
-"""Sistema de diseño (2026): colores, superficies, píldoras, montos e íconos comunes a todas las pantallas.
-Modo oscuro grafito y modo claro; el rojo de la marca solo en acciones principales y estados activos.
-Todo se pinta en paintEvent leyendo el tema actual, así cambia al instante con Oscuro/Claro."""
+"""Sistema de diseño «Cita» (diciembre de 2026): colores, letras, superficies, píldoras e íconos comunes.
+Cada evento tiene su color (verde: boda · rosa: XV años · añil: los demás) y lo que toca hacer es mango.
+Todo se pinta en paintEvent leyendo el tema actual, así cambia al instante con Claro/Oscuro."""
 from pathlib import Path
 
 import math
 
-from PySide6.QtCore import QAbstractAnimation, QEasingCurve, QPointF, QRectF, QSize, Qt, QVariantAnimation, Signal
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import QFrame, QLabel, QSizePolicy, QWidget
-from qfluentwidgets import FluentIcon as FIF, isDarkTheme, qconfig
+from PySide6.QtCore import QEasingCurve, QPointF, QRectF, Qt, QVariantAnimation, Signal
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtWidgets import QFrame, QSizePolicy, QWidget
+from qfluentwidgets import FluentIcon as FIF, isDarkTheme
 
 import rutas
 
-ROJO = "#E5252A"
-ROJO_CLARO = "#FF4D52"
-VERDE = "#22C55E"
-AMBAR = "#F59E0B"
-AZUL = "#3B82F6"
-RADIO = 14
+BODA = "#0B7A63"             # verde: bodas (y el color de acción de las pantallas claras)
+XV = "#C81F66"               # rosa: XV años
+OTRO = "#34479E"             # añil: conferencias, fiestas y demás eventos
+MANGO = "#FFC93D"            # lo que toca hacer y lo ya pagado
+TINTA = "#1B2140"            # texto y títulos
+ACENTO = BODA
+ROJO = "#D3262B"             # solo errores y borrar
+VERDE = "#12A05C"
+RADIO = 22
 
-_OSCURO = dict(fondo="#0F0F12", panel="#131317", sup="#17171C", sup2="#1E1E24", sup3="#26262D",
-               borde=(255, 255, 255, 16), borde2=(255, 255, 255, 30), texto="#F2F2F4", texto2="#A1A1AA",
-               texto3="#8B8B94", punto=(255, 255, 255, 14))
-_CLARO = dict(fondo="#F5F5F7", panel="#EEEEF1", sup="#FFFFFF", sup2="#F8F8FA", sup3="#EFEFF3",
-              borde=(0, 0, 0, 20), borde2=(0, 0, 0, 34), texto="#111114", texto2="#52525B",
-              texto3="#6B6B74", punto=(0, 0, 0, 18))
+_OSCURO = dict(fondo="#12162C", panel="#12162C", sup="#1C2242", sup2="#232A50", sup3="#2D3663",
+               borde=(255, 255, 255, 22), borde2=(255, 255, 255, 54), texto="#FFFFFF", texto2="#BCC3E0",
+               texto3="#98A1C6", punto=(255, 255, 255, 14))
+_CLARO = dict(fondo="#FFFFFF", panel="#FFFFFF", sup="#F1F4FB", sup2="#E7ECF8", sup3="#DBE3F4",
+              borde=(27, 33, 64, 20), borde2=(27, 33, 64, 60), texto=TINTA, texto2="#525A7C",
+              texto3="#656D8E", punto=(0, 0, 0, 18))
+
+# ================= Letras =================
+# Clash Display para lo grande y Poppins para lo chico. Van dentro del programa (recursos/fuentes): no hay que
+# instalarlas. Segoe UI queda de respaldo por si alguien escribe un signo que no traen.
+LETRA, LETRA_CHICA = "Clash Display Variable", "Poppins"
+_ARCHIVOS_LETRA = ("ClashDisplay-Variable.ttf", "Poppins-Regular.ttf", "Poppins-Medium.ttf", "Poppins-SemiBold.ttf")
+_letras_listas = False
+
+
+def cargar_letras():
+    """Una vez, después de crear la aplicación y antes de armar las pantallas."""
+    global _letras_listas
+    if not _letras_listas:
+        for archivo in _ARCHIVOS_LETRA:
+            QFontDatabase.addApplicationFont(str(rutas.recurso(f"recursos/fuentes/{archivo}")))
+        _letras_listas = True
+
+
+def _fuente(familia, px, peso, espacio):
+    f = QFont([familia, "Segoe UI"])
+    f.setPixelSize(max(8, round(px)))
+    f.setWeight(QFont.Weight(peso))
+    if espacio:
+        f.setLetterSpacing(QFont.AbsoluteSpacing, espacio * px)
+    return f
+
+
+def letra(px, peso=500, espacio=-0.011):
+    """Clash Display: títulos, frases y montos. espacio: separación entre letras, en proporción del tamaño."""
+    return _fuente(LETRA, px, peso, espacio)
+
+
+def chica(px, peso=500):
+    """Poppins: textos cortos de apoyo."""
+    return _fuente(LETRA_CHICA, px, peso, 0)
+
+
+def color_evento(evento):
+    e = (evento or "").lower()
+    if "xv" in e or "quince" in e:
+        return XV
+    return BODA if "boda" in e else OTRO
 
 
 def c(nombre):
@@ -41,25 +86,9 @@ def alfa(color, a):
 
 def tinta(color):
     """Color de un texto de estado (verde, ámbar, azul…): en el tema claro, más oscuro para que se lea
-    (contraste ≥ 4.5:1 sobre blanco); en el oscuro, tal cual."""
+    (contraste ≥ 4.5:1 sobre blanco); en el oscuro, más claro."""
     col = QColor(color)
-    return col if isDarkTheme() else col.darker(185)
-
-
-def boton_principal(boton, icono_fif=None):
-    """El botón principal igual en los dos temas: rojo de la marca con texto e ícono blancos
-    (Fluent-Widgets lo pinta rosado con texto negro en el tema oscuro)."""
-    from qfluentwidgets import setCustomStyleSheet
-    qss = (f"PrimaryPushButton{{color:white;background-color:{ROJO};border:1px solid {ROJO};"
-           "border-bottom:1px solid #B91C21;}"
-           "PrimaryPushButton:hover{background-color:#EC3A3F;border:1px solid #EC3A3F;}"
-           "PrimaryPushButton:pressed{background-color:#C41E23;border:1px solid #C41E23;color:rgba(255,255,255,0.85);}"
-           "PrimaryPushButton:disabled{background-color:rgba(229,37,42,0.38);border:1px solid rgba(229,37,42,0.0);"
-           "color:rgba(255,255,255,0.7);}")
-    setCustomStyleSheet(boton, qss, qss)
-    if icono_fif is not None:
-        boton.setIcon(icono_fif.icon(color=QColor("white")))
-    return boton
+    return col.lighter(150) if isDarkTheme() else col.darker(135)
 
 
 def mezclar(a, b, t):
@@ -214,7 +243,7 @@ class Icono(QWidget):
 # ================= Superficies =================
 class Tarjeta(QFrame):
     """Superficie redondeada con borde fino. Opcional: franja de color arriba (acento), anillo de
-    selección rojo, y clic (cursor de mano + señal clicked). Al pasar el mouse se ilumina y el anillo
+    selección, y clic (cursor de mano + señal clicked). Al pasar el mouse se ilumina y el anillo
     de selección aparece con un fundido suave (animados)."""
     clicked = Signal()
 
@@ -280,7 +309,7 @@ class Tarjeta(QFrame):
         if self._t_sel > 0:
             p.setPen(Qt.NoPen)
             for i, a in enumerate((10, 6, 3)):          # brillo suave alrededor
-                p.setBrush(alfa(ROJO, int(a * self._t_sel)))
+                p.setBrush(alfa(ACENTO, int(a * self._t_sel)))
                 p.drawRoundedRect(r.adjusted(-2 - 2 * i, -2 - 2 * i, 2 + 2 * i, 2 + 2 * i),
                                   self.radio + 2 + 2 * i, self.radio + 2 + 2 * i)
         p.setPen(QPen(mezclar(c("borde"), c("borde2"), self._t_encima), 1))
@@ -296,7 +325,7 @@ class Tarjeta(QFrame):
             p.setClipping(False)
         anillo = max(self._t_sel, t_res)
         if anillo > 0:
-            color = QColor(ROJO) if self._t_sel >= t_res else alfa(self.acento or QColor(ROJO), 150)
+            color = QColor(ACENTO) if self._t_sel >= t_res else alfa(self.acento or QColor(ACENTO), 150)
             p.setPen(QPen(alfa(color, int(color.alpha() * anillo)), 1.6))
             p.setBrush(Qt.NoBrush)
             p.drawRoundedRect(r.adjusted(0.6, 0.6, -0.6, -0.6), self.radio, self.radio)
@@ -384,63 +413,6 @@ class Pildora(QWidget):
         p.end()
 
 
-class Cifra(QLabel):
-    """Monto grande con cifras tabulares (p. ej. el saldo pendiente). Con poner_numero() cuenta del
-    valor anterior al nuevo en un instante, como un marcador."""
-
-    def __init__(self, texto="Q0", px=30, color=None, parent=None):
-        super().__init__(texto, parent)
-        self.px, self.color = px, color
-        self.valor = None
-        self.formato = str
-        self._libre = None           # (mínimo, máximo) del tamaño mientras cuenta con el ancho fijo
-        self.setFont(fuente_numeros(px, QFont.Bold))
-        self._pintar_color()
-        qconfig.themeChanged.connect(self._pintar_color)
-
-    def _pintar_color(self, *_):
-        col = QColor(self.color) if self.color else c("texto")
-        self.setStyleSheet(f"color:{col.name()};background:transparent;")
-
-    def poner_color(self, color):
-        if color != self.color:
-            self.color = color
-            self._pintar_color()
-
-    def poner_numero(self, valor, formato=str, ms=380):
-        """Muestra formato(valor) contando desde el número anterior (si no estaba visible, sin contar).
-        Mientras cuenta, el tamaño queda fijo (el del texto más ancho): cambiar el texto en cada cuadro ya no
-        obliga a reacomodar toda la barra; al terminar vuelve a su tamaño normal."""
-        self.formato = formato
-        anterior = self.valor
-        self.valor = valor
-        if anterior is None or anterior == valor or not self.isVisible():
-            ani = getattr(self, "_ani", None)
-            if ani is None or ani.state() != QAbstractAnimation.Running:   # (si cuenta, se suelta al terminar)
-                self._soltar()
-            self.setText(formato(valor))
-            return
-        entero = isinstance(valor, int) and isinstance(anterior, int)
-        if ANIMAR and ms > 0:
-            m = self.contentsMargins()
-            extra = m.left() + m.right() + 2 * self.margin() + 2
-            fm = self.fontMetrics()
-            ancho = max(self.width(), *(fm.horizontalAdvance(formato(v)) + extra for v in (anterior, valor)))
-            if self._libre is None:
-                self._libre = (self.minimumSize(), self.maximumSize())
-            self.setFixedSize(ancho, self.height())
-        animar(self, "_ani", anterior, valor, ms,
-               lambda v: self.setText(formato(int(round(v)) if entero else v)), al_terminar=self._soltar)
-
-    def _soltar(self):
-        """Vuelve al tamaño normal después de contar (el texto ya es el final)."""
-        if self._libre is not None:
-            minimo, maximo = self._libre
-            self._libre = None
-            self.setMinimumSize(minimo)
-            self.setMaximumSize(maximo)
-
-
 class Separador(QWidget):
     def __init__(self, vertical=False, parent=None):
         super().__init__(parent)
@@ -470,28 +442,3 @@ class Palomita(QWidget):
         p.setPen(QPen(QColor(self.color), 1.9, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         p.drawPolyline([QPointF(1.5, 9.6), QPointF(4.7, 12.8), QPointF(10.5, 5.6)])
         p.end()
-
-
-class Atajo(QLabel):
-    """Tecla de atajo (p. ej. «Ctrl+Enter») en una cajita discreta."""
-
-    def __init__(self, texto, sobre_rojo=False, parent=None):
-        super().__init__(texto, parent)
-        self.sobre_rojo = sobre_rojo
-        f = QFont(self.font())
-        f.setPixelSize(11)
-        f.setWeight(QFont.DemiBold)
-        self.setFont(f)
-        self.setAlignment(Qt.AlignCenter)
-        self.setContentsMargins(7, 2, 7, 2)
-        self._estilo()
-        qconfig.themeChanged.connect(self._estilo)
-
-    def _estilo(self, *_):
-        if self.sobre_rojo:
-            self.setStyleSheet("color:rgba(255,255,255,0.92);background:rgba(255,255,255,0.18);"
-                               "border-radius:6px;")
-        else:
-            borde = c("borde2").name(QColor.HexArgb)
-            self.setStyleSheet(f"color:{c('texto3').name()};background:transparent;"
-                               f"border:1px solid {borde};border-radius:6px;")

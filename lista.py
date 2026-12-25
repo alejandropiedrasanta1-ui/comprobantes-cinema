@@ -6,8 +6,6 @@ import hashlib
 import json
 from pathlib import Path
 
-from PIL import Image, ImageDraw
-
 # ---- Geometría (px de la hoja de 2480×3508; diseño «Tarjetas suaves») ----
 HOJA = (2480, 3508)
 IZQ = 300                    # borde izquierdo común (fichas, tarjetas y pago)
@@ -98,6 +96,7 @@ def _quad(cx, cy, w, h):
 def rayas_png(separadores, filas, destino):
     """Rayas entre servicios y rayitas junto a los íconos, en un PNG del tamaño de la hoja (un punto
     casi invisible en dos esquinas: PhotoCraft no lo recorta y la capa cae exacta en su lugar)."""
+    from PIL import Image, ImageDraw   # (aquí y no arriba: solo se usa al crear la plantilla, en desarrollo)
     W, H = HOJA
     im = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)

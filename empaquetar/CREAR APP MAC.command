@@ -17,12 +17,17 @@ if ! command -v python3 >/dev/null 2>&1; then
   exit 1
 fi
 
+if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+  echo "Hace falta Python 3.11 o más nuevo (el que trae Apple es más viejo). Instálalo desde https://www.python.org/downloads/macos/ y vuelve a ejecutar este archivo."
+  exit 1
+fi
+
 echo "[1/3] Preparando entorno de Python (solo la primera vez tarda)..."
 VENV="$HOME/Library/Caches/comprobantes-cinema-venv"
 python3 -m venv "$VENV"
 source "$VENV/bin/activate"
 python -m pip install --quiet --upgrade pip
-python -m pip install --quiet PySide6 PySide6-Fluent-Widgets Pillow pyinstaller dmgbuild
+python -m pip install --quiet --upgrade -r ../requirements.txt
 
 echo "[2/3] Empaquetando la app..."
 python -m PyInstaller --noconfirm --clean --distpath dist-mac --workpath build-mac comprobantes.spec

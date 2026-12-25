@@ -7,8 +7,8 @@ import threading
 from datetime import date
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageOps
-
+# Pillow no se carga al abrir el programa (≈30 ms): solo hace falta al preparar una captura o guardar un JPG, y
+# para entonces ya lo cargó calentar() en segundo plano.
 import dibujo
 import rutas
 
@@ -30,6 +30,8 @@ def cargar_config():
     """Configuración incluida + preferencias del usuario (carpeta de salida, precios, apariencia)."""
     with open(rutas.recurso("config_default.json"), encoding="utf-8") as f:
         cfg = json.load(f)
+    if rutas.COPIAS:                 # instalado: el respaldo viene activado, en la misma carpeta (se cambia en Ajustes)
+        cfg["carpeta_respaldo"] = str(rutas.COPIAS)
     if CONFIG_USUARIO.exists():
         try:
             with open(CONFIG_USUARIO, encoding="utf-8") as f:
@@ -50,7 +52,10 @@ def guardar_preferencia(clave, valor):
             datos = {}
     datos[clave] = valor
     CONFIG_USUARIO.parent.mkdir(parents=True, exist_ok=True)
-    CONFIG_USUARIO.write_text(json.dumps(datos, ensure_ascii=False, indent=2), encoding="utf-8")
+    # primero a un archivo aparte y después se cambia de una vez: si se va la luz a medias, no se pierden los ajustes
+    temporal = CONFIG_USUARIO.with_name(CONFIG_USUARIO.name + ".tmp")
+    temporal.write_text(json.dumps(datos, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(temporal, CONFIG_USUARIO)
 
 
 def servicios(cfg, datos):
@@ -105,9 +110,16 @@ LIMITE_DERECHO = {"tema": 2330, "nombre_lugar": 2330, "contacto": 1930,   # tema
 CENTRO_PAGO_X = 1185
 
 
+def calentar():
+    """Carga Pillow (en un hilo, con el programa ya abierto): la primera captura y el primer comprobante no
+    esperan a que se cargue."""
+    from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageOps, JpegImagePlugin, PngImagePlugin  # noqa: F401
+
+
 def _recortar_bordes(im, tolerancia=18):
     """Quita los bordes lisos alrededor de la imagen (barras negras, márgenes blancos de una foto
     recortada): así la captura aprovecha todo el marco. Solo recorta si queda la mayor parte."""
+    from PIL import Image, ImageChops
     fondo = Image.new("RGB", im.size, im.getpixel((0, 0)))
     caja = ImageChops.difference(im, fondo).convert("L").point(lambda v: 255 if v > tolerancia else 0).getbbox()
     if caja and (caja[2] - caja[0]) * (caja[3] - caja[1]) >= 0.5 * im.width * im.height:
@@ -121,6 +133,7 @@ def _preparar_captura(ruta, ancho_marco, alto_marco, destino=None):
       recorta apenas para cubrirlo (se pierden la barra de estado y la de abajo);
     - si no (p. ej. la captura alta de un celular), va completa al centro, a todo lo alto o ancho,
       sobre una copia ampliada, desenfocada y oscurecida de sí misma que cubre el resto del marco."""
+    from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageOps
     im = _recortar_bordes(ImageOps.exif_transpose(Image.open(ruta)).convert("RGB"))
     W, H = round(ancho_marco * 2), round(alto_marco * 2)     # el doble del marco: nítida al imprimir
     prop, prop_im = W / H, im.width / im.height
@@ -260,6 +273,7 @@ def guardar_jpg(img, destino, calidad=CALIDAD_POR_DEFECTO):
     JPG normal (no progresivo): los mismos píxeles, ≈4 % más de peso y la mitad del tiempo (o menos). Pillow lee
     los píxeles directo del QImage en RGBX, sin copias intermedias de más de 100 MB."""
     calidad = max(50, min(int(calidad), CALIDAD_MAX))
+    from PIL import Image
     from PySide6.QtGui import QImage
     rgbx = img.convertToFormat(QImage.Format_RGBX8888)
     im = Image.frombuffer("RGBX", (rgbx.width(), rgbx.height()), rgbx.constBits(), "raw", "RGBX",

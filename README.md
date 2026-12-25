@@ -1,9 +1,10 @@
 # Comprobantes · Cinema Productions
 
-Programa de escritorio (Windows y Mac) para crear los comprobantes de pago de Cinema Productions:
-llenas los datos del cliente, eliges el paquete (Esencial, Intermedio, Completo o Premium), subes la
-captura de la transferencia y genera el JPG listo para WhatsApp. Lleva el historial de clientes,
-saldos y abonos.
+Programa de escritorio (Windows y Mac) para crear los comprobantes de pago de Cinema Productions. La
+*Agenda* muestra solo los días que tienen evento, con lo que falta cobrar. La interfaz casi no usa texto: cada dato
+es un dibujo que se mueve y lo muestra (`dibujos.py`). Un comprobante nuevo aparece renglón por renglón: nombre, día,
+lugar, paquete, reserva, teléfono y captura; al generarlo sale el JPG, ya copiado para WhatsApp. Al tocar un
+día se cobra el siguiente pago o se ven sus comprobantes.
 
 Los servicios de cada paquete se editan en la página *Paquetes* (✕ quita uno, «Agregar servicio» suma
 otro), y los extras (Cabina 360, zancos, espejo mágico…) se suman a un cliente desde *Nuevo comprobante*.
@@ -17,6 +18,14 @@ Si se cambia el diseño (solo en una computadora con **PhotoCraft**, que el prog
 
 - Interfaz: PySide6 (Qt 6) + PySide6-Fluent-Widgets.
 - Historial: SQLite local.
+- Pantallas: `ui_agenda.py`, `ui_nuevo.py` y `ui_cliente.py` (las dos sobre `pagina.py` y `frase.py`),
+  `ui_paquetes.py` y `ui_ajustes.py`; colores y letras en `estilo.py`.
+
+## Dónde guarda todo
+
+En Windows, el instalador pregunta el disco o la carpeta y todo queda ahí: programa, `DATOS`, `COMPROBANTES` y
+`COPIAS` (`rutas.py`). Si había una versión anterior, `mudanza.py` trae sus datos: copia, compara y solo
+entonces quita lo viejo. En Mac siguen en Documentos y en Application Support.
 
 ## Fuentes
 
@@ -28,7 +37,11 @@ hace falta instalarlas.
 
 - **Mac**: GitHub Actions (`.github/workflows/mac.yml`) crea el `.dmg` en cada cambio.
   También se puede compilar en una Mac con `empaquetar/CREAR APP MAC.command`.
-- **Windows**: `empaquetar/CREAR INSTALADOR WINDOWS.bat` crea el portable y el instalador.
+- **Windows**: `empaquetar/CREAR INSTALADOR WINDOWS.bat` crea el instalador.
+
+## Librerías
+
+`python -m pip install --upgrade -r requirements.txt` instala o actualiza todo lo que usa el programa.
 
 ## Probar
 
@@ -37,4 +50,5 @@ python generador.py                        # abre el programa
 python generador.py --verificar            # arma la interfaz sin mostrarla
 python generador.py --autoprueba INFORME   # genera un comprobante de cada paquete
 python generador.py --prueba-vivo CARPETA  # escribe como un usuario y mide la vista en vivo
+python generador.py --capturas CARPETA     # una imagen de cada pantalla, en cuatro tamaños, con datos inventados
 ```

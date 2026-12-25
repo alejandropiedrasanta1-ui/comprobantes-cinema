@@ -3,9 +3,10 @@
 // Mismo método que el de CineCaptions (v5.92, a su vez de CineSlide): un doble clic → instala → se cierra → abre Comprobantes y
 // queda en el Dock. Simple, sin contraseña.
 // - Si Comprobantes Cinema ya está instalado con esta versión o una más nueva, solo lo abre.
-// - Si no: ventana mínima (560 × 400): el logo dentro de un anillo que ES el progreso, qué está haciendo (los MB mientras copia),
-//   el porcentaje grande y un punto por paso: 1) Comprobantes en Aplicaciones (o en ~/Aplicaciones si no hay permiso),
-//   2) la app en el Dock. Al terminar abre Comprobantes en el acto, se cierra y expulsa el disco. Si falla: el motivo y «Cerrar».
+// - Si no: el mismo diseño que el instalador de Windows, casi sin texto. Una mancha mango cruza la ventana (es el progreso), el
+//   número gigante cambia de color al tocarla y el programa, los días, los comprobantes y las copias llueven en una carpeta.
+//   Pasos: 1) Comprobantes en Aplicaciones (o en ~/Aplicaciones si no hay permiso), 2) la app en el Dock. Al terminar, «Listo.»,
+//   sale el comprobante de la carpeta, se abre el programa, se cierra y expulsa el disco. Si falla: el motivo y «Cerrar».
 // - El programa viaja OCULTO en el disco, junto a esta app («.Comprobantes Cinema.app») y no dentro: así esta app pesa poco y
 //   macOS no revisa cientos de MB antes de mostrar la ventana (aparece al instante). Si macOS la abre «trasladada»
 //   (App Translocation: una copia aparte, sin lo que tiene al lado), se busca en el disco montado (/Volumes/Comprobantes…).
@@ -14,6 +15,7 @@
 // Lo compila empaquetar/crear_instalador_mac.sh en una Mac (swiftc, solo arm64: Apple Silicon); Windows no puede.
 // =============================================================================================================================
 import AppKit
+import CoreText
 import SwiftUI
 
 // ---------------------------------------------------------------------------------------------------------------- colores
@@ -24,9 +26,8 @@ extension Color {
     }
 }
 
-let ROJO = Color(hex: 0xe5252a), CORAL = Color(hex: 0xff4d52), DORADO = Color(hex: 0xffb35c)
-let TEXTO = Color(hex: 0xf4f1f2), SUAVE = Color(hex: 0xb3abae), TENUE = Color(hex: 0x6e676a)
-let VERDE = Color(hex: 0x22c55e), MENTA = Color(hex: 0x7af0b0), AMBAR = Color(hex: 0xf5b84b), ERROR = Color(hex: 0xff6b6b)
+let BODA = Color(hex: 0x0B7A63), XV = Color(hex: 0xC81F66), OTRO = Color(hex: 0x34479E)
+let MANGO = Color(hex: 0xFFC93D), TINTA = Color(hex: 0x1B2140), MENTA = Color(hex: 0xA6DDCF)
 
 let NOMBRE = "Comprobantes Cinema"
 let APP = NOMBRE + ".app"
@@ -115,6 +116,7 @@ final class Avance: ObservableObject {
     @Published var mbHecho: Double = 0
     @Published var mbTotal: Double = 0
     var tPaso = Date()
+    var tEstado = Date()                           // cuándo terminó (o falló): de ahí sale su animación
 
     func evento(_ tipo: String, _ texto: String = "") {
         guard estado == "instalando" else { return }
@@ -124,16 +126,18 @@ final class Avance: ObservableObject {
         case "AVISO":
             aviso = texto
         case "FALLO":
-            estado = "error"; mensaje = texto.isEmpty ? "Algo salió mal." : texto
+            tEstado = Date(); estado = "error"; mensaje = texto.isEmpty ? "Algo salió mal." : texto
         case "FIN":
-            estado = "listo"
+            terminando = true                      // «Listo.» entra cuando la mancha llega al otro lado
         default:
             break
         }
     }
 
+    var terminando = false
+
     func objetivo() -> Double {
-        if estado == "listo" { return 100 }
+        if terminando || estado == "listo" { return 100 }
         let i = min(max(paso, 0), NPASOS)
         let (a, b) = TRAMOS[i]
         if i == 1 && mbTotal > 0 {                              // copiando: sigue los MB de verdad
@@ -145,126 +149,269 @@ final class Avance: ObservableObject {
 
     func avanzar(_ dt: Double) {
         let obj = objetivo()
-        valor += (obj - valor) * min(1, dt * (estado == "listo" ? 6 : 3))
+        guard estado == "instalando" else { return }
+        // sin saltos: nunca más de 55 puntos por segundo
+        valor = min(100, valor + min(55 * dt, (obj - valor) * min(1, dt * 5) + (terminando ? 14 * dt : 0)))
+        if terminando && valor > 99.6 { valor = 100; tEstado = Date(); estado = "listo" }
     }
 }
+
+// ---------------------------------------------------------------------------------------------------------------- letras
+// Clash Display para lo grande y Poppins para lo chico: van en Contents/Resources (no hace falta instalarlas)
+struct Letras {
+    let grande: CTFontDescriptor?
+    let chica: CTFontDescriptor?
+
+    init(_ recursos: String) {
+        // peso: en una letra variable la primera es la más fina; hay que pedir el grosor (eje «wght»)
+        func leer(_ archivo: String, _ peso: CGFloat? = nil) -> CTFontDescriptor? {
+            let url = URL(fileURLWithPath: recursos + "/" + archivo) as CFURL
+            guard let lista = CTFontManagerCreateFontDescriptorsFromURL(url) as? [CTFontDescriptor] else { return nil }
+            guard let d = lista.first else { return nil }
+            guard let p = peso else { return d }
+            return CTFontDescriptorCreateCopyWithVariation(d, NSNumber(value: 0x77676874) as CFNumber, p)
+        }
+        grande = leer("ClashDisplay-Variable.ttf", 700)
+        chica = leer("Poppins-SemiBold.ttf")
+    }
+
+    func clash(_ px: CGFloat) -> Font {
+        guard let d = grande else { return .system(size: px, weight: .heavy) }
+        return Font(CTFontCreateWithFontDescriptor(d, px, nil))
+    }
+
+    func poppins(_ px: CGFloat) -> Font {
+        guard let d = chica else { return .system(size: px, weight: .semibold) }
+        return Font(CTFontCreateWithFontDescriptor(d, px, nil))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------- movimiento
+func lim(_ x: Double) -> Double { min(1, max(0, x)) }
+func frena(_ x: Double) -> Double { 1 - pow(1 - lim(x), 4) }
+func vaiven(_ x: Double) -> Double { let t = lim(x); return t < 0.5 ? 8 * t * t * t * t : 1 - pow(-2 * t + 2, 4) / 2 }
+func mezcla(_ a: Double, _ b: Double, _ u: Double) -> Double { a + (b - a) * u }
 
 // ---------------------------------------------------------------------------------------------------------------- vista
-struct BotonPildora: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 14, weight: .bold))
-            .foregroundColor(.white)
-            .padding(.horizontal, 30).frame(height: 40)
-            .background(Capsule().fill(LinearGradient(colors: [ROJO, CORAL], startPoint: .leading, endPoint: .trailing)))
-            .opacity(configuration.isPressed ? 0.8 : 1)
-    }
-}
-
-let ANCHO: CGFloat = 400, ALTO: CGFloat = 350   // minimalista: anillo, una palabra y el porcentaje
+let ANCHO: CGFloat = 820, ALTO: CGFloat = 486
+let CX: Double = 636, CY: Double = 446, CK: Double = 0.92         // la carpeta: centro de su base y tamaño
 
 struct VistaInstalador: View {
     @ObservedObject var av: Avance
     let version: String
     let icono: NSImage?
+    let recibo: NSImage?
+    let letras: Letras
+    let inicio = Date()
     let cerrar: () -> Void
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { ctx in
-            let t = ctx.date.timeIntervalSinceReferenceDate
-            ZStack(alignment: .top) {
-                LinearGradient(colors: [Color(hex: 0x1d1316), Color(hex: 0x0c0b0d)], startPoint: .topLeading,
-                               endPoint: UnitPoint(x: 0.75, y: 1))
-                Ellipse()
-                    .fill(RadialGradient(colors: [colorEstado.opacity(0.18 + 0.05 * sin(t * 1.6)), colorEstado.opacity(0)],
-                                         center: .center, startRadius: 0, endRadius: 220))
-                    .frame(width: ANCHO, height: ALTO).offset(y: -100)
-                VStack(spacing: 0) {   // centrado en la ventana; «Cerrar» (solo si falla) abajo
-                    Spacer(minLength: 24)
-                    anillo(t).frame(width: 150, height: 150)
-                    titulo.padding(.top, 20)
-                    detalle.padding(.top, 8).padding(.horizontal, 32)
-                    cifra.padding(.top, 2)
-                    Spacer(minLength: 14)
-                    pie.padding(.bottom, 22)
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { reloj in
+            let t = reloj.date.timeIntervalSince(inicio)
+            let te = reloj.date.timeIntervalSince(av.tEstado)
+            ZStack(alignment: .bottomLeading) {
+                Canvas(opaque: false, rendersAsynchronously: false) { ctx, _ in
+                    if av.estado == "listo" { listo(&ctx, te) } else if av.estado == "error" { fallo(&ctx, te) } else { instalando(&ctx, t) }
                 }
-                .frame(width: ANCHO, height: ALTO)
+                if av.estado == "error" { textoError.opacity(frena((te - 0.6) / 0.5)) }
             }
             .frame(width: ANCHO, height: ALTO)
-            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(colorBorde, lineWidth: 1.2))
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(av.estado == "listo" ? "Comprobantes está instalado" : av.estado == "error" ? av.mensaje
+                            : "Instalando Comprobantes, \(Int(av.valor)) por ciento")
+    }
+
+    var textoError: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            Text(av.mensaje).font(letras.poppins(16)).foregroundColor(.white).lineLimit(4)
+                .fixedSize(horizontal: false, vertical: true).frame(width: 370, alignment: .leading)
+            Button(action: cerrar) {
+                Text("Cerrar").font(letras.clash(20)).foregroundColor(TINTA).padding(.horizontal, 30).frame(height: 50)
+                    .background(Capsule().fill(MANGO))
+            }.buttonStyle(.plain)
+        }.padding(.leading, 42).padding(.bottom, 36)
+    }
+
+    // ---- ayudas de dibujo
+    func caja(_ x: Double, _ y: Double, _ w: Double, _ h: Double, _ r: Double) -> Path {
+        Path(roundedRect: CGRect(x: x, y: y, width: w, height: h), cornerRadius: r, style: .continuous)
+    }
+
+    func texto(_ c: inout GraphicsContext, _ s: String, _ f: Font, _ color: Color, _ x: Double, _ base: Double) {
+        let r = c.resolve(Text(s).font(f).foregroundColor(color))
+        let m = r.measure(in: CGSize(width: 4000, height: 4000))
+        c.draw(r, at: CGPoint(x: x, y: base - r.firstBaseline(in: m)), anchor: .topLeading)
+    }
+
+    // un texto que sube desde su propio renglón
+    func sube(_ c: inout GraphicsContext, _ s: String, _ f: Font, _ px: Double, _ color: Color, _ x: Double, _ base: Double, _ a: Double) {
+        guard a > 0 else { return }
+        c.drawLayer { k in
+            if a < 1 { k.clip(to: Path(CGRect(x: x - px, y: base - px, width: 3000, height: px * 1.3))) }
+            texto(&k, s, f, color, x, base + (1 - a) * px * 1.3)
         }
     }
 
-    var colorEstado: Color { av.estado == "error" ? ERROR : (av.estado == "listo" ? VERDE : ROJO) }
-    var colorBorde: Color {
-        av.estado == "listo" ? VERDE.opacity(0.6) : (av.estado == "error" ? ERROR.opacity(0.6) : Color(hex: 0x3a2a2e))
+    // trapecio con esquinas redondas y el centro de la base en (0, 0)
+    func hoja(_ abajo: Double, _ arriba: Double, _ alto: Double, _ rad: Double) -> Path {
+        let a = abajo / 2, b = arriba / 2, d = (b - a) * rad / alto
+        var p = Path()
+        p.move(to: CGPoint(x: -a + rad, y: 0))
+        p.addQuadCurve(to: CGPoint(x: -a - d, y: -rad), control: CGPoint(x: -a, y: 0))
+        p.addLine(to: CGPoint(x: -b + d, y: -alto + rad))
+        p.addQuadCurve(to: CGPoint(x: -b + rad, y: -alto), control: CGPoint(x: -b, y: -alto))
+        p.addLine(to: CGPoint(x: b - rad, y: -alto))
+        p.addQuadCurve(to: CGPoint(x: b - d, y: -alto + rad), control: CGPoint(x: b, y: -alto))
+        p.addLine(to: CGPoint(x: a + d, y: -rad))
+        p.addQuadCurve(to: CGPoint(x: a - rad, y: 0), control: CGPoint(x: a, y: 0))
+        p.closeSubpath()
+        return p
     }
 
-    // ---- el logo dentro del anillo de progreso
-    func anillo(_ t: Double) -> some View {
-        let frac = av.estado == "listo" ? 1 : max(0.02, min(1, av.valor / 100))
-        let colores: [Color] = av.estado == "error" ? [Color(hex: 0xc2444a), ERROR]
-            : (av.estado == "listo" ? [VERDE, MENTA, VERDE] : [ROJO, CORAL, DORADO])
-        let ang = (frac * 360 - 90) * .pi / 180
-        return ZStack {
-            Circle().stroke(Color.white.opacity(0.08), lineWidth: 5).frame(width: 145, height: 145)
-            Circle().trim(from: 0, to: frac)
-                .stroke(AngularGradient(gradient: Gradient(colors: colores), center: .center,
-                                        startAngle: .degrees(0), endAngle: .degrees(360 * frac)),
-                        style: StrokeStyle(lineWidth: 5, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-                .frame(width: 145, height: 145)
-            if av.estado == "instalando" {                       // la punta, con brillo que late
-                Circle().fill(CORAL).frame(width: 12, height: 12)
-                    .shadow(color: CORAL.opacity(0.55 + 0.3 * sin(t * 4)), radius: 7)
-                    .offset(x: cos(ang) * 72.5, y: sin(ang) * 72.5)
+    // 0 el programa · 1 un día de la agenda · 2 un comprobante · 3 las copias · 4 a 7 piezas
+    func cosa(_ c: inout GraphicsContext, _ tipo: Int, _ x: Double, _ y: Double, _ giro: Double, _ k: Double, _ n: Int) {
+        c.drawLayer { g in
+            g.translateBy(x: x, y: y)
+            g.rotate(by: .degrees(giro))
+            g.scaleBy(x: k, y: k)
+            let color = n % 2 == 0 ? XV : OTRO
+            switch tipo {
+            case 0:
+                if let i = icono { g.draw(Image(nsImage: i), in: CGRect(x: -56, y: -56, width: 112, height: 112)) }
+            case 1:
+                g.fill(caja(-42, -56, 84, 112, 16), with: .color(color))
+                let d = g.resolve(Text("\(1 + (n * 11 + 17) % 28)").font(letras.clash(44)).foregroundColor(.white))
+                g.draw(d, at: CGPoint(x: 0, y: -14), anchor: .center)
+                g.fill(caja(-28, 32, 56, 8, 4), with: .color(.white.opacity(0.3)))
+                g.fill(caja(-28, 32, 18 + Double((n * 13) % 38), 8, 4), with: .color(MANGO))
+            case 2:
+                g.fill(caja(-46, -64, 92, 128, 6), with: .color(.white))
+                if let r = recibo { g.draw(Image(nsImage: r), in: CGRect(x: -43, y: -61, width: 86, height: 122)) }
+            case 3:
+                g.fill(caja(-28, -63, 80, 108, 9), with: .color(MANGO))
+                g.fill(caja(-40, -54, 80, 108, 9), with: .color(.white))
+                for j in 0..<4 {
+                    g.fill(caja(-27, -37 + Double(j) * 19, j == 0 ? 34 : 54, j == 0 ? 10 : 7, 3.5), with: .color(TINTA.opacity(j == 0 ? 0.85 : 0.16)))
+                }
+            case 4: g.fill(caja(-24, -24, 48, 48, 13), with: .color(color))
+            case 5: g.fill(Path(ellipseIn: CGRect(x: -23, y: -23, width: 46, height: 46)), with: .color(.white))
+            case 6: g.fill(caja(-30, -13, 60, 26, 13), with: .color(TINTA))
+            default:
+                g.rotate(by: .degrees(90))
+                g.fill(hoja(56, 14, 46, 6), with: .color(color))
             }
-            if let icono = icono {
-                Image(nsImage: icono).resizable().interpolation(.high).frame(width: 86, height: 86)
-                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                    .offset(y: av.estado == "instalando" ? sin(t * 1.7) * 2 : 0)
+        }
+    }
+
+    func carpeta(_ c: inout GraphicsContext, _ dx: Double, _ abre: Double, _ aplasta: Double, _ dentro: (inout GraphicsContext) -> Void) {
+        c.fill(Path(ellipseIn: CGRect(x: CX + dx - 158 * CK, y: CY - 7, width: 316 * CK, height: 24 * CK)), with: .color(TINTA.opacity(0.13)))
+        c.drawLayer { g in
+            g.translateBy(x: CX + dx, y: CY)
+            g.scaleBy(x: CK * (1 + aplasta * 0.7), y: CK * (1 - aplasta))
+            g.fill(caja(-150, -224, 124, 80, 20), with: .color(MENTA))
+            g.fill(caja(-150, -198, 300, 198, 22), with: .color(MENTA))
+            dentro(&g)
+            g.fill(hoja(300, 300 + 34 * abre, 168 - 40 * abre, 24), with: .color(.white))
+            if let i = icono { g.draw(Image(nsImage: i), in: CGRect(x: -36, y: -120 + 26 * abre, width: 72, height: 72 - 9 * abre)) }
+        }
+    }
+
+    // lo que asoma de la carpeta: cada cosa cae a su tiempo y se queda ahí
+    func abanico(_ c: inout GraphicsContext, _ s: Double) {
+        let sitios: [(Double, Double, Double)] = [(-92, -190, -14), (-31, -214, -5), (38, -216, 6), (98, -190, 15)]
+        for (i, l) in sitios.enumerated() {
+            let u: Double = lim((s - 0.25 - Double(i) * 0.22) / 0.44)
+            guard u > 0 else { continue }
+            let d: Double = max(0.0, s - 0.69 - Double(i) * 0.22)
+            let bota: Double = 16.0 * exp(-7.0 * d) * sin(22.0 * d)
+            let giro: Double = mezcla(l.2 * 4.0 + 20.0, l.2, frena(u))
+            cosa(&c, i, l.0, mezcla(-620, l.1, u * u) - bota, giro, 1, i + 1)
+        }
+    }
+
+    // ---- instalando
+    func instalando(_ c: inout GraphicsContext, _ t: Double) {
+        c.fill(Path(CGRect(x: 0, y: 0, width: ANCHO, height: ALTO)), with: .color(BODA))
+        let lleno = max(12, av.valor / 100 * Double(ANCHO)) * vaiven(t / 0.6)
+        let mancha = Path(CGRect(x: 0, y: 0, width: lleno, height: Double(ALTO)))
+        let n = "\(Int(av.valor))", f = letras.clash(214), entra = frena((t - 0.2) / 0.6)
+        sube(&c, n, f, 214, .white, 28, 316, entra)
+        c.fill(mancha, with: .color(MANGO))
+        c.drawLayer { k in
+            k.clip(to: mancha)
+            sube(&k, n, f, 214, TINTA, 28, 316, entra)
+        }
+        // la lluvia: una pieza cada 0,19 s; la carpeta se aplasta un poco cada vez que le cae algo
+        let cada = 0.19, dura = 0.62, desde = 1.5
+        let ultima: Double = (t - desde - dura) / cada
+        let hace: Double = (ultima - floor(ultima)) * cada
+        let golpe: Double = ultima < 0 || av.valor >= 97 ? 0 : 0.04 * exp(-9.0 * hace) * cos(22.0 * hace)
+        carpeta(&c, 0, 1, golpe) { g in
+            if av.valor < 97 {
+                let a = max(0, Int(ceil((t - desde - dura) / cada))), b = Int(floor((t - desde) / cada))
+                if b >= a {
+                    for j in a...b {
+                        let u: Double = lim((t - desde - Double(j) * cada) / dura)
+                        let x: Double = (Double((j * 73) % 150) - 75.0) * (1.0 - 0.35 * u)
+                        let giro: Double = (Double((j * 47) % 60) - 30.0) * (1.0 - u) * 3.0
+                        var tipo = 4 + j % 4
+                        if j % 5 == 1 { tipo = 1 } else if j % 5 == 3 { tipo = 2 }
+                        cosa(&g, tipo, x, mezcla(-600, -150, u * u), giro, 0.86, j)
+                    }
+                }
             }
-            if av.estado != "instalando" {
-                Circle().fill(colorEstado).frame(width: 32, height: 32)
-                    .overlay(Circle().stroke(Color(hex: 0x120d0f), lineWidth: 3))
-                    .overlay(av.estado == "listo"
-                             ? AnyView(Image(systemName: "checkmark").font(.system(size: 14, weight: .heavy)).foregroundColor(.white))
-                             : AnyView(Text("!").font(.system(size: 19, weight: .black)).foregroundColor(.white)))
-                    .offset(x: 40, y: 40)
+            abanico(&g, t)
+        }
+    }
+
+    // ---- listo
+    func listo(_ c: inout GraphicsContext, _ s: Double) {
+        c.fill(Path(CGRect(x: 0, y: 0, width: ANCHO, height: ALTO)), with: .color(MANGO))
+        let g: Double = 1.0 - exp(-5.0 * s) * cos(8.5 * s)
+        let salta: Double = 0.08 * exp(-7.0 * s) * sin(20.0 * s)
+        carpeta(&c, 0, 1, salta) { k in
+            abanico(&k, 9)
+            guard let r = recibo else { return }
+            let an = 236.0, al = an * Double(r.size.height / max(1, r.size.width))
+            k.drawLayer { h in
+                h.translateBy(x: 4, y: mezcla(-90, -250, g))
+                h.rotate(by: .degrees(4.5 * g))
+                h.addFilter(.shadow(color: TINTA.opacity(0.28), radius: 12, x: 0, y: 6))
+                h.draw(Image(nsImage: r), in: CGRect(x: -an / 2, y: -al / 2, width: an, height: al))
             }
         }
-    }
-
-    // ---- textos (pocos: el anillo ya cuenta el avance)
-    var titulo: some View {
-        Text(av.estado == "listo" ? "¡Listo!" : (av.estado == "error" ? "No se pudo instalar" : "Instalando"))
-            .font(.system(size: 22, weight: .semibold)).foregroundColor(TEXTO).lineLimit(1)
-    }
-
-    // solo si hay algo que decir: el error, o un aviso mientras instala
-    @ViewBuilder var detalle: some View {
-        if av.estado == "error" {
-            Text(av.mensaje).font(.system(size: 13, weight: .medium)).foregroundColor(ERROR)
-                .multilineTextAlignment(.center).lineLimit(3).fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity)
-        } else if av.estado == "instalando" && !av.aviso.isEmpty {
-            Text(av.aviso).font(.system(size: 13, weight: .medium)).foregroundColor(AMBAR.opacity(0.9))
-                .multilineTextAlignment(.center).lineLimit(2).frame(maxWidth: .infinity)
+        for i in 0..<26 {                                   // y saltan las piezas
+            let v: Double = 300.0 + Double((i * i * 61 + i * 173) % 620)
+            let grados: Double = Double((i * i * 29 + i * 71) % 130) - 155.0
+            let a: Double = grados * Double.pi / 180.0
+            let x: Double = CX + cos(a) * v * s
+            let y: Double = CY - 200.0 + sin(a) * v * s + 560.0 * s * s
+            let signo: Double = i % 2 == 0 ? 260.0 : -260.0
+            let giro: Double = signo * s + Double(i) * 31.0
+            let tam: Double = 0.36 + Double(i % 3) * 0.09
+            if y < Double(ALTO) + 40.0 { cosa(&c, 4 + i % 4, x, y, giro, tam, i) }
         }
+        sube(&c, "Listo.", letras.clash(132), 132, TINTA, 34, 284, frena((s - 0.1) / 0.6))
     }
 
-    @ViewBuilder var cifra: some View {
-        if av.estado == "instalando" {
-            Text("\(Int(av.valor.rounded())) %").font(.system(size: 17, weight: .medium)).monospacedDigit()
-                .foregroundColor(SUAVE)
+    // ---- no se pudo: la mancha se devuelve, lo de adentro sale volando y la carpeta se cierra diciendo que no
+    func fallo(_ c: inout GraphicsContext, _ s: Double) {
+        c.fill(Path(CGRect(x: 0, y: 0, width: ANCHO, height: ALTO)), with: .color(BODA))
+        c.fill(Path(CGRect(x: 0, y: 0, width: av.valor / 100 * Double(ANCHO) * (1 - vaiven(s / 0.5)), height: Double(ALTO))), with: .color(MANGO))
+        let desde: Double = max(0.0, s - 0.35)
+        let no: Double = 14.0 * exp(-4.0 * desde) * sin(30.0 * desde)
+        carpeta(&c, no, 1 - frena((s - 0.15) / 0.45), 0) { g in
+            guard s < 0.9 else { return }
+            let xs: [Double] = [-92, -31, 38, 98]
+            for (i, x) in xs.enumerated() {
+                let giro: Double = i < 2 ? -190.0 * s : 190.0 * s
+                cosa(&g, i, x * (1.0 + 1.3 * s), -205.0 - 860.0 * s, giro, 1, i + 1)
+            }
         }
-    }
-
-    @ViewBuilder var pie: some View {
-        if av.estado == "error" {
-            Button("Cerrar", action: cerrar).buttonStyle(BotonPildora())
-        }
+        sube(&c, "No se", letras.clash(84), 84, .white, 36, 128, frena((s - 0.3) / 0.6))
+        sube(&c, "pudo.", letras.clash(84), 84, .white, 36, 208, frena((s - 0.38) / 0.6))
     }
 }
 
@@ -297,7 +444,8 @@ final class Instalador: NSObject, NSApplicationDelegate {
             return
         }
         let icono = NSImage(contentsOfFile: recursos + "/icono.png") ?? NSApp.applicationIconImage
-        let vista = VistaInstalador(av: av, version: version, icono: icono, cerrar: { NSApp.terminate(nil) })
+        let vista = VistaInstalador(av: av, version: version, icono: icono, recibo: NSImage(contentsOfFile: recursos + "/comprobante.jpg"),
+                                    letras: Letras(recursos), cerrar: { NSApp.terminate(nil) })
         let w = VentanaSinMarco(contentRect: NSRect(x: 0, y: 0, width: ANCHO, height: ALTO), styleMask: [.borderless],
                                 backing: .buffered, defer: false)
         w.isOpaque = false
@@ -400,8 +548,8 @@ final class Instalador: NSObject, NSApplicationDelegate {
         av.avanzar(dt)
         if av.estado == "listo" && !terminado && !esDemo {
             terminado = true
-            // Comprobantes YA: un instante para ver el ✓ y se abre; el instalador se cierra y el disco se expulsa
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { self.abrirYSalir() }
+            // un momento para ver «Listo.» y se abre Comprobantes; el instalador se cierra y el disco se expulsa
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.abrirYSalir() }
         }
     }
 

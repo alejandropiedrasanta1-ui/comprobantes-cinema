@@ -10,7 +10,6 @@ clientes, pagos e imágenes de comprobante en los dos sentidos. Aquí solo está
 import json
 import os
 import subprocess
-import sys
 import threading
 from contextlib import closing
 from datetime import datetime
@@ -77,9 +76,9 @@ def _contexto():
     return ctx
 
 
-def _post(ruta, espera=3):
+def _post(ruta, espera=3, datos=None):
     import urllib.request
-    req = urllib.request.Request(API + ruta, data=b"{}", method="POST",
+    req = urllib.request.Request(API + ruta, data=json.dumps(datos or {}).encode("utf-8"), method="POST",
                                  headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=espera, context=_contexto()) as r:
         return json.loads(r.read().decode("utf-8") or "{}")
@@ -97,6 +96,50 @@ def avisar():
         except Exception:
             pass
     threading.Thread(target=_ir, daemon=True).start()
+
+
+def _instalado_aqui():
+    """¿Esta copia es la que está instalada? (una de prueba no debe cambiarle nada a Reservas)"""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
+                                                      r"\ComprobantesCinemaProductions") as k:
+            donde = winreg.QueryValueEx(k, "InstallLocation")[0]
+        return os.path.normcase(os.path.realpath(donde)) == os.path.normcase(os.path.realpath(rutas.CARPETA_APP))
+    except (ImportError, OSError):
+        return False
+
+
+def decir_ubicacion():
+    """Cinema Reservas busca historial.db en AppData. Instalado, está en la carpeta que se eligió: se le dice cuál
+    (la misma opción que tiene en Base de Datos › Comprobantes). Si está cerrado, se le deja apuntado."""
+    programa = ruta_programa() if rutas.JUNTO and rutas.ES_WINDOWS else None
+    if programa is None or not _instalado_aqui() or not rutas.BASE_DATOS.is_file():
+        return False
+    datos = programa.parent / "app"
+    try:
+        elegida = Path(json.loads((datos / "ubicacion_datos.json").read_text(encoding="utf-8")).get("dir") or "")
+        if elegida.is_absolute() and elegida.is_dir():
+            datos = elegida
+    except (OSError, ValueError, AttributeError):
+        pass
+    apunte = datos / "comprobantes_sync.json"
+    try:
+        ahora = json.loads(apunte.read_text(encoding="utf-8")).get("ruta")
+    except (OSError, ValueError, AttributeError):
+        ahora = None
+    if ahora and Path(ahora).is_file():       # ya la sabe (o se eligió otra a propósito en Reservas)
+        return False
+    try:
+        _post("/ubicacion", espera=20, datos={"ruta": str(rutas.BASE_DATOS)})
+    except Exception:                         # cerrado: lo lee al abrirse
+        if not datos.is_dir():
+            return False
+        try:
+            apunte.write_text(json.dumps({"ruta": str(rutas.BASE_DATOS)}, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            return False
+    return True
 
 
 def conectado_rapido():

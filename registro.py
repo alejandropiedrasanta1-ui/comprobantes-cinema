@@ -202,14 +202,32 @@ def eliminar_cliente(cliente_id):
     _avisar_reservas()
 
 
+def _dia_del_evento(fecha, creado):
+    """La fecha del evento; si Cinema Reservas la dejó vacía o rara, el día en que se creó (un solo cliente así no debe
+    dejar la agenda sin nadie)."""
+    for texto in (fecha, creado):
+        try:
+            return date.fromisoformat(str(texto)[:10])
+        except ValueError:
+            pass
+    return date.today()
+
+
+def _lista(texto):
+    try:
+        return json.loads(texto) if texto else None
+    except ValueError:
+        return None
+
+
 def _fila_a_cliente(f):
-    return Cliente(f[0], f[1], f[2] or "", f[3] or "", f[4] or "", f[5] or "",
-                   date.fromisoformat(f[6]), f[7], f[8] or 0, f[9] or 0, json.loads(f[10]) if f[10] else None)
+    return Cliente(f[0], f[1] or "", f[2] or "", f[3] or "", f[4] or "", f[5] or "",
+                   _dia_del_evento(f[6], f[11]), f[7] or 0, f[8] or 0, f[9] or 0, _lista(f[10]))
 
 
 _CONSULTA = """
 SELECT c.id, c.festejado, c.telefono, c.evento, c.paquete, c.lugar, c.fecha_evento, c.total,
-       COALESCE(SUM(p.monto), 0), COUNT(p.id), c.servicios
+       COALESCE(SUM(p.monto), 0), COUNT(p.id), c.servicios, c.creado
 FROM clientes c LEFT JOIN pagos p ON p.cliente_id = c.id
 """
 

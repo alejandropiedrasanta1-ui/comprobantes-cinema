@@ -1,6 +1,5 @@
 """Pantalla «Ajustes»: menú de secciones a la izquierda y tarjetas agrupadas a la derecha
 (comprobantes, vista previa, apariencia, datos y copias)."""
-import shutil
 import sqlite3
 from datetime import date, datetime
 from pathlib import Path
@@ -9,7 +8,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import (CaptionLabel, ComboBox, FluentIcon as FIF, PushButton, Slider, SmoothScrollArea,
-                            StrongBodyLabel, SwitchButton, Theme, TitleLabel, setTheme)
+                            StrongBodyLabel, SwitchButton, Theme, setTheme)
 
 import estilo
 import motor
@@ -18,13 +17,15 @@ import reservas
 import respaldo
 import rutas
 from estilo import Icono, Separador, Tarjeta
+from ui_agenda import escala
 from ui_comun import CTRL, Monto, abrir, aviso
+from ui_paquetes import Titular
 
 TEMAS = {"Oscuro": Theme.DARK, "Claro": Theme.LIGHT, "Automático (como el sistema)": Theme.AUTO}
 TAMANOS = [("normal", "Normal · 2480 × 3508 (recomendado)"), ("maximo", "Máximo · 4960 × 7016")]
 SECCIONES = [("comprobantes", "Comprobantes", "recibo"), ("vista", "Movimiento", "chispa"),
              ("apariencia", "Apariencia", "ajustes"), ("reservas", "Cinema Reservas", "calendario"),
-             ("datos", "Datos y copias", "carpeta")]
+             ("datos", "Datos", "carpeta")]
 
 
 class _HiloResync(QThread):
@@ -97,10 +98,10 @@ class _ItemMenu(QWidget):
         r = QRectF(self.rect()).adjusted(0, 2, 0, -2)
         if self.activo or self._encima:
             p.setPen(Qt.NoPen)
-            p.setBrush(estilo.alfa(estilo.ROJO, 34) if self.activo else estilo.c("sup2"))
+            p.setBrush(estilo.alfa(estilo.ACENTO, 34) if self.activo else estilo.c("sup2"))
             p.drawRoundedRect(r, 9, 9)
         if self.activo:
-            p.setBrush(QColor(estilo.ROJO))
+            p.setBrush(QColor(estilo.ACENTO))
             p.drawRoundedRect(QRectF(r.left(), r.top() + 10, 3, r.height() - 20), 1.5, 1.5)
         color = estilo.c("texto") if self.activo else estilo.c("texto2")
         p.drawPixmap(QPointF(14, r.center().y() - 9), estilo.pixmap_icono(self.icono_nombre, color, 18))
@@ -143,7 +144,7 @@ class _Tema(QWidget):
         for i, col in enumerate(("#FF5F57", "#FEBC2E", "#28C840")):
             p.setBrush(QColor(col))
             p.drawEllipse(QPointF(r.left() + 8 + i * 7, r.top() + 6), 2.2, 2.2)
-        p.setBrush(QColor(estilo.ROJO))
+        p.setBrush(QColor(estilo.ACENTO))
         p.drawRoundedRect(QRectF(r.left() + 8, r.top() + 20, 30, 8), 3, 3)
         p.setBrush(QColor(linea))
         for i, ancho in enumerate((0.7, 0.5, 0.62)):
@@ -168,14 +169,14 @@ class _Tema(QWidget):
             p.setClipPath(camino, Qt.IntersectClip)
             self._ventana(p, caja, False)
         p.restore()
-        p.setPen(QPen(QColor(estilo.ROJO), 2) if self.activo else QPen(estilo.c("borde2"), 1))
+        p.setPen(QPen(QColor(estilo.ACENTO), 2) if self.activo else QPen(estilo.c("borde2"), 1))
         p.setBrush(Qt.NoBrush)
         p.drawRoundedRect(caja, 10, 10)
         cy = 96
         circ = QRectF(self.width() / 2 - 38, cy - 7, 14, 14)
         if self.activo:
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(estilo.ROJO))
+            p.setBrush(QColor(estilo.ACENTO))
             p.drawEllipse(circ)
             p.setPen(QPen(QColor("white"), 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
             p.drawPolyline([QPointF(circ.left() + 3.8, cy), QPointF(circ.left() + 6.2, cy + 2.6),
@@ -194,7 +195,7 @@ class _Tema(QWidget):
 
 
 def _fila(icono_nombre, titulo, ayuda="", *controles):
-    """Renglón de ajuste: ícono en cuadrito, título, ayuda y los controles a la derecha."""
+    """Renglón de ajuste: ícono en cuadrito, título y los controles a la derecha. La ayuda sale al señalarlo."""
     w = QWidget()
     h = QHBoxLayout(w)
     h.setContentsMargins(0, 4, 0, 4)
@@ -211,10 +212,19 @@ def _fila(icono_nombre, titulo, ayuda="", *controles):
     ayuda_l.setWordWrap(True)
     v.addWidget(ayuda_l)
     h.addLayout(v, 1)   # primero dentro de la fila: si se muestra sin padre, aparece como ventanita suelta
-    ayuda_l.setHidden(not ayuda)
+    ayuda_l.setHidden(True)
+    w.setToolTip(ayuda)
     for c in controles:
         h.addWidget(c, 0, Qt.AlignVCenter)
     w.ayuda = ayuda_l
+    return w
+
+
+def _fila_dato(*args):
+    """Un renglón que dice algo de esta computadora (una carpeta, un estado): eso sí queda a la vista."""
+    w = _fila(*args)
+    w.ayuda.setHidden(False)
+    w.setToolTip("")
     return w
 
 
@@ -225,22 +235,44 @@ class AjustesInterface(QWidget):
         super().__init__(parent)
         self.setObjectName("ajustes")
         self.cfg = cfg
+        # Se arma de a poco con el programa quieto (lo pide app.Ventana._armar_paginas) o, lo que falte, al entrar:
+        # así el programa abre antes (como «Paquetes»)
+        self.armada = False
+        self._pasos = None              # el armado en curso (ver armar_un_paso)
+        self._armando = False
+
+    def armar_un_paso(self):
+        """Arma un pedazo corto de la página (un grupo de ajustes). True si falta más."""
+        if self.armada or self._armando:
+            return False
+        if self._pasos is None:
+            self._pasos = self._armar_por_pasos()
+        self._armando = True
+        try:
+            next(self._pasos)
+            return True
+        except StopIteration:
+            self.armada, self._pasos = True, None
+            self._ajustar_ancho()
+            return False
+        finally:
+            self._armando = False
+
+    def _armar_por_pasos(self):
+        cfg = self.cfg
         raiz = QHBoxLayout(self)
-        raiz.setContentsMargins(24, 24, 0, 0)
+        self.lay_raiz = raiz
         raiz.setSpacing(18)
 
         # ---------- menú de secciones ----------
         menu = QWidget()
-        menu.setFixedWidth(220)
+        menu.setFixedWidth(330)
         vm = QVBoxLayout(menu)
         vm.setContentsMargins(0, 0, 0, 0)
         vm.setSpacing(2)
-        cab = QHBoxLayout()
-        cab.setSpacing(10)
-        cab.addWidget(Icono("ajustes", 22, fondo="#8A8A93", caja=40))
-        cab.addWidget(TitleLabel("Ajustes"), 1)
-        vm.addLayout(cab)
-        vm.addSpacing(14)
+        self.titulo = Titular("Ajustes")
+        vm.addWidget(self.titulo)
+        vm.addSpacing(18)
         self.items = {}
         for clave, texto, icono_nombre in SECCIONES:
             it = _ItemMenu(texto, icono_nombre)
@@ -263,10 +295,12 @@ class AjustesInterface(QWidget):
         v = QVBoxLayout(cont)
         v.setContentsMargins(0, 4, 28, 28)
         v.setSpacing(12)
-        self.titulo_angosto = TitleLabel("Ajustes")      # cuando el menú de secciones no cabe
+        self.titulo_angosto = Titular("Ajustes")         # cuando el menú de secciones no cabe
+        self.titulo_angosto.escalar(48)
         self.titulo_angosto.hide()
         v.addWidget(self.titulo_angosto)
         self.grupos = {}
+        yield
 
         # Comprobantes
         self.l_carpeta = None
@@ -274,7 +308,7 @@ class AjustesInterface(QWidget):
         b_abrir.clicked.connect(self._abrir_carpeta)
         b_cambiar = PushButton("Cambiar…")
         b_cambiar.clicked.connect(self.cambiar_carpeta)
-        f_carpeta = _fila("carpeta", "Carpeta de los comprobantes", cfg["carpeta_salida"], b_abrir, b_cambiar)
+        f_carpeta = _fila_dato("carpeta", "Comprobantes", cfg["carpeta_salida"], b_abrir, b_cambiar)
         self.l_carpeta = f_carpeta.ayuda
         self.reserva = Monto()
         self.reserva.setValue(int(cfg.get("reserva_por_defecto", 600)))
@@ -302,14 +336,15 @@ class AjustesInterface(QWidget):
         self.tamano.currentIndexChanged.connect(self.cambiar_tamano)
         self._grupo(v, "comprobantes", "Comprobantes", [
             f_carpeta,
-            _fila("carpeta", "Abrir la carpeta al terminar",
+            _fila("carpeta", "Abrir al terminar",
                   "Al generar un comprobante se abre su carpeta con el archivo marcado", self.abrir_carpeta),
-            _fila("recibo", "Reserva por defecto", "Monto que se sugiere al crear un comprobante", self.reserva),
-            _fila("galeria", "Tamaño del comprobante",
+            _fila("recibo", "Reserva", "Monto que se sugiere al crear un comprobante", self.reserva),
+            _fila("galeria", "Tamaño",
                   "Normal: nítido en WhatsApp y al imprimir (A4 a 300 ppp), pesa cerca de 1 MB y se envía rápido. "
                   "Máximo: el doble de resolución, unos 2,5 MB", self.tamano),
-            _fila("diamante", "Calidad del JPG", "Más alto = más nítido y más pesado (85 recomendado)",
+            _fila("diamante", "Calidad", "Más alto = más nítido y más pesado (85 recomendado)",
                   self.calidad, self.l_calidad)])
+        yield
 
         # Vista previa
         self.animaciones = SwitchButton()
@@ -319,7 +354,7 @@ class AjustesInterface(QWidget):
         self.animaciones.checkedChanged.connect(self.cambiar_animaciones)
         self._grupo(v, "vista", "Movimiento", [   # (la vista previa en vivo está siempre encendida)
             _fila("chispa", "Animaciones",
-                  "Transiciones suaves, montos que cuentan y la claqueta al generar (apágalas si prefieres todo quieto)",
+                  "Los días que se abren y se cierran, y los montos que cuentan (apágalas si prefieres todo quieto)",
                   self.animaciones)])
 
         # Apariencia
@@ -328,7 +363,7 @@ class AjustesInterface(QWidget):
         ht.setContentsMargins(50, 4, 0, 4)
         ht.setSpacing(16)
         self.temas = {}
-        for nombre, etiqueta in (("Oscuro", "Oscuro"), ("Claro", "Claro"), ("Automático (como el sistema)", "Sistema")):
+        for nombre, etiqueta in (("Claro", "Claro"), ("Oscuro", "Oscuro"), ("Automático (como el sistema)", "Sistema")):
             t = _Tema(nombre if nombre != "Automático (como el sistema)" else "Sistema", etiqueta)
             t.clicked.connect(lambda n=nombre: self.cambiar_tema(n))
             self.temas[nombre] = t
@@ -336,7 +371,8 @@ class AjustesInterface(QWidget):
         ht.addStretch(1)
         self._grupo(v, "apariencia", "Apariencia", [
             _fila("ajustes", "Tema", "Elige cómo se ve la ventana"), temas], separar=False)
-        self._marcar_tema(cfg.get("tema", "Oscuro"))
+        self._marcar_tema(cfg.get("tema", "Claro"))
+        yield
 
         # Cinema Reservas (sincronización con el programa de reservas)
         self.sw_reservas = SwitchButton()
@@ -344,18 +380,18 @@ class AjustesInterface(QWidget):
         self.sw_reservas.setOffText("")
         self.sw_reservas.setChecked(reservas.conectado_rapido())
         self.sw_reservas.checkedChanged.connect(self.cambiar_reservas)
-        self.b_abrir_reservas = PushButton(FIF.LINK, "Abrir Cinema Reservas")
+        self.b_abrir_reservas = PushButton(FIF.LINK, "Abrir")
         self.b_abrir_reservas.clicked.connect(self._abrir_reservas)
-        self.b_resync = PushButton(FIF.SYNC, "Resincronizar todo")
+        self.b_resync = PushButton(FIF.SYNC, "Pasar")
         self.b_resync.clicked.connect(self.resincronizar_reservas)
-        f_estado = _fila("personas", "Estado", "Revisando…", self.b_abrir_reservas)
+        f_estado = _fila_dato("personas", "Estado", "Revisando…", self.b_abrir_reservas)
         self.l_reservas = f_estado.ayuda
         self._grupo(v, "reservas", "Cinema Reservas", [
-            _fila("calendario", "Conectar con Cinema Reservas",
+            _fila("calendario", "Conectar",
                   "Cada comprobante que generes se agrega solo a Cinema Reservas (con su imagen), y cada reserva "
-                  "nueva de Cinema Reservas aparece aquí en Clientes", self.sw_reservas),
+                  "nueva de Cinema Reservas aparece aquí en la Agenda", self.sw_reservas),
             f_estado,
-            _fila("recibo", "Resincronizar todo",
+            _fila("recibo", "Pasar todo otra vez",
                   "Vuelve a pasar todos los clientes, pagos e imágenes en los dos sentidos (lo borrado en un solo "
                   "programa se vuelve a crear)", self.b_resync)])
         self._t_reservas = QTimer(self)
@@ -364,30 +400,31 @@ class AjustesInterface(QWidget):
         self._datos_reservas = None     # (conectado, enlazados, total, visto) de la última lectura
         self._firma_reservas = None     # fecha/tamaño de historial.db en esa lectura
         self._vueltas = 0
+        yield
 
         # Datos
-        b_datos = PushButton(FIF.FOLDER, "Abrir carpeta")
+        b_datos = PushButton(FIF.FOLDER, "Abrir")
         b_datos.clicked.connect(lambda: abrir(rutas.BASE_DATOS.parent))
         b_exportar = PushButton(FIF.SAVE, "Exportar…")
         b_exportar.clicked.connect(self.exportar_copia)
         self.b_respaldo_abrir = PushButton(FIF.FOLDER, "Abrir")
         self.b_respaldo_abrir.clicked.connect(lambda: abrir(respaldo.carpeta(self.cfg)))
-        self.b_respaldo = PushButton("Elegir carpeta…")
+        self.b_respaldo = PushButton("Elegir…")
         self.b_respaldo.clicked.connect(self.elegir_respaldo)
         self.b_respaldo_quitar = PushButton("Desactivar")
         self.b_respaldo_quitar.clicked.connect(self.quitar_respaldo)
-        self.f_respaldo = _fila("carpeta", "Respaldo automático", "", self.b_respaldo_abrir, self.b_respaldo,
+        self.f_respaldo = _fila("carpeta", "Copias", "", self.b_respaldo_abrir, self.b_respaldo,
                                 self.b_respaldo_quitar)
         self._poner_respaldo()
-        self._grupo(v, "datos", "Datos y copias", [
+        self._grupo(v, "datos", "Datos", [
             self.f_respaldo,
-            _fila("personas", "Historial de clientes", str(rutas.BASE_DATOS), b_datos),
-            _fila("carpeta", "Copia de seguridad de clientes",
+            _fila_dato("personas", "Historial", str(rutas.BASE_DATOS), b_datos),
+            _fila("carpeta", "Guardar una copia",
                   "Guarda una copia del historial (clientes y pagos) donde quieras", b_exportar)])
 
-        modo = "Portable (todo se guarda junto al programa)" if rutas.PORTABLE else "Instalado"
-        pie = CaptionLabel(f"Comprobantes · Cinema Productions · versión {rutas.VERSION} · {modo}\n"
-                           f"Atajos: {CTRL}N nuevo · {CTRL}Enter generar · {CTRL}V pegar captura · {CTRL}F buscar")
+        donde = f"\n{rutas.CARPETA_APP}" if rutas.JUNTO or rutas.PORTABLE else ""
+        pie = CaptionLabel(f"Comprobantes {rutas.VERSION}{donde}")
+        pie.setToolTip(f"{CTRL}N nuevo · {CTRL}Enter generar · {CTRL}V pegar la captura · {CTRL}F buscar")
         pie.setAlignment(Qt.AlignCenter)
         v.addSpacing(6)
         v.addWidget(pie)
@@ -432,12 +469,27 @@ class AjustesInterface(QWidget):
         for c, it in self.items.items():
             it.poner(c == actual)
 
+    def _ajustar_ancho(self):
+        self.menu.setVisible(self.width() >= 960)
+        self.titulo_angosto.setVisible(self.width() < 960)
+        k = escala(self)
+        m = max(26, round(64 * k * min(1.4, max(1.0, self.width() / self.height() / 1.7778))))
+        self.titulo.escalar(min(78, max(48, 96 * k)))
+        self.lay_raiz.setContentsMargins(m, 48 + round(16 * k), 0, 0)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.fillRect(self.rect(), estilo.c("fondo"))
+        p.end()
+
     def resizeEvent(self, e):
         super().resizeEvent(e)
-        self.menu.setVisible(self.width() >= 820)
-        self.titulo_angosto.setVisible(self.width() < 820)
+        if self.armada:
+            self._ajustar_ancho()
 
     def showEvent(self, e):
+        while self.armar_un_paso():     # lo que falte de la página, de una vez
+            pass
         super().showEvent(e)
         # el tema marcado es el que se ve (si no hay preferencia guardada, el activo)
         from qfluentwidgets import isDarkTheme
@@ -448,7 +500,8 @@ class AjustesInterface(QWidget):
 
     def hideEvent(self, e):
         super().hideEvent(e)
-        self._t_reservas.stop()
+        if self.armada:
+            self._t_reservas.stop()
         registro.soltar()               # mientras no se ve, historial.db no queda abierto
 
     # ---------- Cinema Reservas ----------
@@ -499,21 +552,18 @@ class AjustesInterface(QWidget):
         except Exception as e:
             aviso(self, "error", "Cinema Reservas", f"No se pudo guardar: {e}", 6000)
             return
-        aviso(self, "success" if si else "info", "Cinema Reservas",
-              "Conectado: los comprobantes y las reservas se pasan solos." if si
-              else "Desconectado: ya no se pasan cambios entre los programas.")
+        aviso(self, "success" if si else "info", "Conectado" if si else "Desconectado")
         self._estado_reservas(forzar=True)
 
     def _abrir_reservas(self):
         if reservas.abrir_programa():
-            aviso(self, "info", "Cinema Reservas", "Abriendo… en unos segundos queda conectado.")
+            aviso(self, "info", "Abriendo Cinema Reservas")
         else:
-            aviso(self, "warning", "Cinema Reservas", "No se encontró el programa en este equipo.")
+            aviso(self, "warning", "No está instalado aquí")
 
     def resincronizar_reservas(self):
         if not reservas.reservas_abierto():
-            aviso(self, "warning", "Cinema Reservas está cerrado",
-                  "Ábrelo para resincronizar (al abrirlo también se pasa todo lo pendiente).", 6000)
+            aviso(self, "warning", "Abre Cinema Reservas primero")
             return
         self.b_resync.setEnabled(False)
         self.l_reservas.setText("Resincronizando todo…")
@@ -524,11 +574,10 @@ class AjustesInterface(QWidget):
         self._hilo_resync.start()
 
     def _resync_listo(self, r):
-        aviso(self, "success", "Resincronizado",
-              f"{r.get('hechos', 0)} cambio(s) · {r.get('enlazados', 0)} clientes enlazados con Cinema Reservas.", 6000)
+        aviso(self, "success", f"Listo: {r.get('hechos', 0)} cambios")
 
     def _resync_fallo(self, e):
-        aviso(self, "error", "No se pudo resincronizar", f"¿Está abierto Cinema Reservas? ({e})", 8000)
+        aviso(self, "error", "No se pudo pasar", str(e), 8000)
 
     def _resync_fin(self):
         self._hilo_resync = None
@@ -556,8 +605,6 @@ class AjustesInterface(QWidget):
     def guardar_calidad(self):
         self.cfg["calidad_jpg"] = self.calidad.value()
         motor.guardar_preferencia("calidad_jpg", self.calidad.value())
-        aviso(self, "success", "Calidad del JPG", f"Los próximos comprobantes se guardarán con calidad "
-                                                 f"{self.calidad.value()}.")
 
     def cambiar_tamano(self, i):
         clave = TAMANOS[i][0]
@@ -568,14 +615,15 @@ class AjustesInterface(QWidget):
     def _poner_respaldo(self):
         c = respaldo.carpeta(self.cfg)
         if c:
-            self.f_respaldo.ayuda.setText(f"Cada comprobante y el historial se copian solos a:\n{c}")
+            self.f_respaldo.ayuda.setText(str(c))
+            self.f_respaldo.setToolTip("Está en el mismo disco que el programa. En otro, quedas a salvo si este falla"
+                                       if rutas.COPIAS and c == rutas.COPIAS else "")
         else:
-            self.f_respaldo.ayuda.setText("Desactivado. Elige una carpeta en otro disco, una memoria USB o "
-                                          "Google Drive/OneDrive: si formateas la computadora no se pierde nada")
+            self.f_respaldo.ayuda.setText("Desactivado")
         self.f_respaldo.ayuda.setHidden(False)     # la fila nace sin ayuda (oculta): sin esto nunca se veía
         self.b_respaldo_abrir.setVisible(bool(c))
         self.b_respaldo_quitar.setVisible(bool(c))
-        self.b_respaldo.setText("Cambiar…" if c else "Elegir carpeta…")
+        self.b_respaldo.setText("Cambiar…" if c else "Elegir…")
 
     def elegir_respaldo(self):
         carpeta = QFileDialog.getExistingDirectory(self, "Carpeta para el respaldo automático",
@@ -589,14 +637,13 @@ class AjustesInterface(QWidget):
         if error:
             aviso(self, "error", "Respaldo", error, 9000)
         else:
-            aviso(self, "success", "Respaldo automático activado",
-                  f"Se copiaron {n} comprobantes y el historial. Desde ahora se copian solos.", 7000)
+            aviso(self, "success", f"{n} comprobantes copiados")
 
     def quitar_respaldo(self):
         self.cfg["carpeta_respaldo"] = ""
         motor.guardar_preferencia("carpeta_respaldo", "")
         self._poner_respaldo()
-        aviso(self, "info", "Respaldo automático desactivado", "Lo ya copiado sigue en su carpeta.")
+        aviso(self, "info", "Copias apagadas")
 
     def cambiar_abrir_carpeta(self, si):
         self.cfg["abrir_carpeta"] = si
@@ -619,13 +666,13 @@ class AjustesInterface(QWidget):
         QTimer.singleShot(0, lambda: self.window().update())
 
     def exportar_copia(self):
-        sugerido = str(Path.home() / f"Clientes Cinema Productions {date.today():%Y-%m-%d}.db")
+        sugerido = str((rutas.COPIAS or Path.home()) / f"Clientes Cinema Productions {date.today():%Y-%m-%d}.db")
         destino, _ = QFileDialog.getSaveFileName(self, "Guardar copia del historial", sugerido,
                                                  "Base de datos (*.db)")
         if not destino:
             return
         try:
-            shutil.copy2(rutas.BASE_DATOS, destino)
-            aviso(self, "success", "Copia guardada", destino, 6000)
-        except OSError as e:
+            respaldo.copiar_base(destino)
+            aviso(self, "success", "Copia guardada")
+        except (OSError, sqlite3.Error) as e:
             aviso(self, "error", "No se pudo guardar la copia", str(e), 8000)

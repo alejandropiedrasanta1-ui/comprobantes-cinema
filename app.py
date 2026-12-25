@@ -1,8 +1,10 @@
-"""Ventana principal: barra lateral con ícono y nombre de cada pantalla (logo arriba, Ajustes abajo)."""
+"""Ventana principal: la agenda, el día que se abre desde ella, Paquetes y Ajustes (menú en la barra de título)."""
 import sys
+import threading
+import traceback
 
-from PySide6.QtCore import QLibraryInfo, QLocale, QRectF, Qt, QTimer, QTranslator
-from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
+from PySide6.QtCore import QLibraryInfo, QLocale, QRect, Qt, QTimer, QTranslator
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QLineEdit
 
 # Fluent-Widgets carga numpy (≈0,1 s) solo para su efecto «acrílico», que este programa no usa y el instalador
@@ -11,89 +13,95 @@ from PySide6.QtWidgets import QApplication, QLineEdit
 _SIN_NUMPY = "numpy" not in sys.modules and "qfluentwidgets" not in sys.modules
 if _SIN_NUMPY:
     sys.modules["numpy"] = None
-from qfluentwidgets import (FluentIcon as FIF, FluentTranslator, MSFluentWindow,
-                            NavigationItemPosition, NavigationWidget, setFontFamilies, setThemeColor)
-if _SIN_NUMPY:
-    del sys.modules["numpy"]
+# Y darkdetect (el tema «como el sistema») pregunta la versión de Windows con platform.release() y version(), que
+# consultan WMI, el registro y el nombre del equipo (≈40 ms o más) solo para saber si es Windows 10 de 2016 o
+# posterior. Mientras se carga se le contesta con lo que Python ya sabe, sin esas consultas.
+_PLATFORM = None
+if sys.platform == "win32" and "darkdetect" not in sys.modules:
+    import platform
+    _win = sys.getwindowsversion()
+    _win = tuple(getattr(_win, "platform_version", None) or _win[:3])     # (mayor, menor, compilación) reales
+    _PLATFORM = platform.release, platform.version
+    platform.release = lambda: "11" if _win[2] >= 22000 else str(_win[0])
+    platform.version = lambda: "{}.{}.{}".format(*_win)
+try:
+    from qfluentwidgets import FluentTranslator, MSFluentWindow, setFontFamilies, setThemeColor
+finally:
+    if _PLATFORM:
+        platform.release, platform.version = _PLATFORM
+    if _SIN_NUMPY:
+        del sys.modules["numpy"]
 
 import arrastre
 import dibujo
 import estilo
 import motor
 import puente_reservas
+import reservas
 import respaldo
 import rutas
+from piezas import Menu, Telon
+from ui_agenda import AgendaInterface
 from ui_ajustes import AjustesInterface, aplicar_tema
-from ui_historial import HistorialInterface
+from ui_cliente import ClienteInterface
 from ui_nuevo import NuevoInterface
 from ui_paquetes import PaquetesInterface
 
-COLOR_MARCA = "#e0262b"
+COLOR_MARCA = estilo.ACENTO
 ES_MAC = sys.platform == "darwin"
-IDEAL = (1380, 900)      # tamaño cómodo en monitores grandes
-MINIMO = (760, 540)      # cabe en pantallas chicas: todo se reacomoda (ver Rejilla y los modos compactos)
+IDEAL = (1500, 940)      # tamaño cómodo en monitores grandes
+MINIMO = (760, 540)      # cabe en pantallas chicas: todo se achica y se reacomoda
 MARGEN_MAC = 84          # ancho de los botones rojo/amarillo/verde de macOS
 
 
-class _Marca(NavigationWidget):
-    """Logo de la app arriba de la barra lateral, con un brillo rojo suave."""
-
-    def __init__(self, parent=None):
-        super().__init__(isSelectable=False, parent=parent)
-        self.pm = QPixmap(str(rutas.recurso("recursos/icono.png")))
-        self.setFixedSize(64, 62)
-        self.setToolTip("Comprobantes · Cinema Productions")
-
-    def paintEvent(self, e):
-        p = QPainter(self)
-        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-        lado = 38
-        r = QRectF((self.width() - lado) / 2, (self.height() - lado) / 2, lado, lado)
-        p.setPen(Qt.NoPen)
-        for i, a in enumerate((26, 14, 7)):
-            p.setBrush(estilo.alfa(estilo.ROJO, a))
-            g = 3 + 4 * i
-            p.drawRoundedRect(r.adjusted(-g, -g, g, g), 12 + g, 12 + g)
-        dpr = self.devicePixelRatioF()
-        pm = self.pm.scaled(int(lado * dpr), int(lado * dpr), Qt.KeepAspectRatio, Qt.SmoothTransformation)
-        pm.setDevicePixelRatio(dpr)
-        p.drawPixmap(r.topLeft(), pm)
-        p.end()
-
-
 class Ventana(MSFluentWindow):
+    """La agenda y, encima, el día que se abra. El menú va en la barra de título; las pantallas llegan hasta arriba."""
+
     def __init__(self, cfg, revisar=True):   # (revisar: ya no hace falta, se deja por compatibilidad)
         super().__init__()
         self.cfg = cfg
+        estilo.cargar_letras()
         dibujo.preparar()   # letras y diseño del comprobante (una vez, ≈0,1 s): en el hilo principal
         estilo.ANIMAR = bool(cfg.get("animaciones", True))
-        setThemeColor(QColor(COLOR_MARCA))      # rojo de la marca siempre (también en pruebas y capturas)
+        setThemeColor(QColor(COLOR_MARCA))
         self.setWindowTitle("Comprobantes · Cinema Productions")
         self.setWindowIcon(QIcon(str(rutas.recurso("recursos/icono.png"))))
-        # Fondo grafito parejo (sin Mica: en Windows 11 teñía la ventana con el fondo de pantalla)
         self.setMicaEffectEnabled(False)
-        self.setCustomBackgroundColor(QColor("#F5F5F7"), QColor("#0F0F12"))
-        self.navigationInterface.setSelectedColor(QColor(estilo.ROJO), QColor(estilo.ROJO_CLARO))
-        # Sin la animación de Fluent al cambiar de pantalla: movía la página entera 300 ms repintándola en cada
-        # cuadro (y justo entonces cada pantalla lee la base): el cambio ahora es inmediato.
-        self.stackedWidget.setAnimationEnabled(False)
+        self.setCustomBackgroundColor(QColor(estilo._CLARO["fondo"]), QColor(estilo._OSCURO["fondo"]))
 
-        # Cada pantalla nace ya dentro de la pila de páginas: creada en la ventana y movida después, Qt volvía a
-        # calcular los estilos de todo lo que lleva adentro (≈40 ms de arranque)
+        # La ventana de Fluent sin su barra lateral: cada pantalla ocupa todo, también debajo de la barra de título
+        self.navigationInterface.hide()
+        self.hBoxLayout.setContentsMargins(0, 0, 0, 0)
+        self.stackedWidget.setProperty("isTransparent", True)
+        self.stackedWidget.setStyle(QApplication.style())
+        self.stackedWidget.setAnimationEnabled(False)       # el movimiento lo pone la cortina (piezas.Telon)
+        self.titleBar.iconLabel.hide()
+        self.titleBar.titleLabel.hide()
+        self.menu = Menu(self.titleBar)
+        self.menu.move(MARGEN_MAC if ES_MAC else 18, 0)
+        self.menu.elegido.connect(self._ir_a)
+        self.menu.volver.connect(self.volver)
+
+        # Cada pantalla nace ya dentro de la pila de páginas (creada en la ventana y movida después, Qt volvía a
+        # calcular los estilos de todo lo que lleva adentro)
         pila = self.stackedWidget.view
+        self.agenda = AgendaInterface(cfg, pila)
         self.nuevo = NuevoInterface(cfg, pila)
-        self.historial = HistorialInterface(cfg, pila)
+        self.cliente = ClienteInterface(cfg, pila)
         self.paquetes = PaquetesInterface(cfg, pila)
         self.ajustes = AjustesInterface(cfg, pila)
-        self.navigationInterface.addWidget("marca", _Marca(), lambda: self.switchTo(self.nuevo))
-        self.addSubInterface(self.nuevo, FIF.ADD, "Nuevo")
-        self.addSubInterface(self.historial, FIF.PEOPLE, "Clientes")
-        self.addSubInterface(self.paquetes, FIF.SHOPPING_CART, "Paquetes")
-        self.addSubInterface(self.ajustes, FIF.SETTING, "Ajustes", position=NavigationItemPosition.BOTTOM)
+        for pagina in (self.agenda, self.nuevo, self.cliente, self.paquetes, self.ajustes):
+            self.stackedWidget.addWidget(pagina)
+        self.telon = Telon(self)
 
-        self.nuevo.registrado.connect(self.historial.datos_cambiados)   # (oculta: relee al volver a ella)
-        self.historial.pedir_nuevo.connect(lambda: self.switchTo(self.nuevo))
+        self.agenda.abrir_nuevo.connect(self._abrir_nuevo)
+        self.agenda.abrir_cliente.connect(self._abrir_cliente)
+        for pagina in (self.nuevo, self.cliente):
+            pagina.volver.connect(self.volver)
+            pagina.registrado.connect(self.agenda.datos_cambiados)     # (oculta: relee al volver a ella)
+            pagina.titulo_cambiado.connect(self._poner_menu)
         self.paquetes.precios_cambiados.connect(self.nuevo.actualizar_precios)
+        self.ajustes.reserva_cambiada.connect(self.nuevo.cambiar_reserva)
         QShortcut(QKeySequence.Paste, self, activated=self._pegar)
         QShortcut(QKeySequence("Ctrl+N"), self, activated=self._nuevo)
         QShortcut(QKeySequence("Ctrl+F"), self, activated=self._buscar)
@@ -101,9 +109,9 @@ class Ventana(MSFluentWindow):
             QShortcut(QKeySequence(tecla), self, activated=self._generar)
 
         self.setAcceptDrops(True)      # la captura se puede soltar en cualquier parte de la ventana
+        self._poner_menu()
         self.ajustar_a_pantalla()
-        QTimer.singleShot(0, lambda: self.nuevo._render_vista())   # la primera vista, apenas se ve la ventana
-        QTimer.singleShot(1500, self._armar_paquetes)              # «Paquetes», cuando el programa esté quieto
+        QTimer.singleShot(1500, self._armar_paginas)     # «Paquetes» y «Ajustes», cuando el programa esté quieto
         # Cinema Reservas: le pasa los paquetes y arma solo los comprobantes de sus reservas (con la foto del pago)
         self._puente = puente_reservas.Vigilante(cfg, self._puente_hecho)
         self._puente_nuevos = 0
@@ -112,8 +120,95 @@ class Ventana(MSFluentWindow):
         self._t_puente.timeout.connect(self._revisar_puente)
         QTimer.singleShot(3000, self._iniciar_puente)
 
+    # ---------- de una pantalla a otra ----------
+    def actual(self):
+        return self.stackedWidget.currentWidget()
+
+    def switchTo(self, pagina):
+        self.stackedWidget.setCurrentWidget(pagina, popOut=False)
+        self._poner_menu()
+
+    def _poner_menu(self):
+        """El menú y los botones de la ventana, según el color de la pantalla."""
+        p = self.actual()
+        dia = p in (self.nuevo, self.cliente)
+        self.menu.poner(None if dia else p.objectName(), p.titulo() if dia else None, dia)
+        color = QColor("white") if dia else estilo.c("texto")
+        if getattr(self, "_color_botones", None) != color.name():
+            self._color_botones = color.name()
+            for b in (self.titleBar.minBtn, self.titleBar.maxBtn, self.titleBar.closeBtn):
+                b.setNormalColor(color)
+                if b is not self.titleBar.closeBtn:
+                    b.setHoverColor(color)
+                    b.setPressedColor(color)
+                    b.setHoverBackgroundColor(estilo.alfa(color, 34))
+                    b.setPressedBackgroundColor(estilo.alfa(color, 60))
+
+    def _ir_a(self, clave):
+        self.switchTo({"agenda": self.agenda, "paquetes": self.paquetes, "ajustes": self.ajustes}[clave])
+
+    def _abrir_nuevo(self, centro=None):
+        """La frase se abre en círculo desde la columna mango."""
+        if self.telon.ocupado() or self.actual() is self.nuevo:
+            return
+        if self.nuevo.ultimo:             # el anterior ya se generó: uno nuevo
+            self.nuevo.limpiar()
+        if centro is None or self.actual() is not self.agenda:
+            centro = self.rect().center()
+        else:
+            centro = self.agenda.mapTo(self, centro.toPoint())
+
+        def abrir():
+            self.switchTo(self.nuevo)
+            self.nuevo.al_abrir()
+        self.telon.circulo(self.nuevo.color, centro, abrir)
+
+    def _abrir_cliente(self, c, rect):
+        """El día tocado crece hasta llenar la ventana."""
+        if self.telon.ocupado():
+            return
+        self.agenda.tira.sin_contenido = c.id
+        self.agenda.tira.update()
+
+        def abrir():
+            self.cliente.poner(c)
+            self.switchTo(self.cliente)
+            self.cliente.al_abrir()
+            self.agenda.tira.sin_contenido = None
+        self.telon.abrir(estilo.color_evento(c.evento), rect.translated(self.agenda.mapTo(self, self.agenda.rect().topLeft())),
+                         30 * self.agenda.tira.k, abrir)
+
+    def volver(self):
+        """La página se encoge hasta ser su día en la agenda."""
+        p = self.actual()
+        if self.telon.ocupado() or p not in (self.nuevo, self.cliente) or p.generando:
+            return
+        hecho = p is self.nuevo and bool(p.ultimo)
+        if p is self.nuevo:
+            quien = p.cliente_id if hecho else None
+        else:
+            quien = p.cliente.id if p.cliente else None
+        self.agenda.poner_borrador("" if hecho or p is self.cliente and not self.nuevo.nombre_borrador()
+                                   else self.nuevo.nombre_borrador())
+
+        def destino():
+            r = self.agenda.preparar_vuelta(quien)
+            self.agenda.tira.sin_contenido = quien
+            if r is None and p is self.nuevo:
+                r = self.agenda.nuevo.geometry()       # a medias: se guarda en la columna de la derecha
+            return None if r is None else r.translated(self.agenda.mapTo(self, self.agenda.rect().topLeft()))
+
+        def llegar():
+            self.agenda.tira.sin_contenido = None
+            self.agenda.terminar_vuelta(quien)
+            if not self.agenda.buscar.hasFocus():        # (se volvió con Ctrl+F: ya se está buscando)
+                self.agenda.tira.setFocus()
+            if hecho:
+                self.nuevo.limpiar()
+        self.telon.cerrar(p.color, lambda: self.switchTo(self.agenda), destino, 30 * self.agenda.k, llegar)
+
     def _iniciar_puente(self):
-        import threading
+        threading.Thread(target=motor.calentar, daemon=True).start()
         threading.Thread(target=puente_reservas.publicar_paquetes, args=(self.cfg,), daemon=True).start()
         self._revisar_puente()
         self._t_puente.start()
@@ -124,22 +219,27 @@ class Ventana(MSFluentWindow):
     def _revisar_puente(self):
         if self._puente_nuevos:
             self._puente_nuevos = 0
-            self.historial.datos_cambiados()
+            self.agenda.datos_cambiados()
         self._puente.revisar()
 
-    def _armar_paquetes(self):
-        """Arma la pantalla «Paquetes» de a poco (un pedazo corto cada vez) mientras nadie escribe, genera ni
+    def _armar_paginas(self):
+        """Arma las pantallas «Paquetes» y «Ajustes» de a poco (un pedazo corto cada vez) mientras nadie escribe, genera ni
         mira una animación (antes: toda de una vez 400 ms después de abrir, justo cuando uno empieza a escribir:
         ≈0,3 s con la ventana trabada). Lo que no se alcance se termina al entrar a ella."""
-        if self.paquetes.armada or not self.isVisible():
+        falta = next((p for p in (self.paquetes, self.ajustes) if not p.armada), None)
+        if falta is None or not self.isVisible():
             return
-        if not self.nuevo.quieto(1.5):
-            QTimer.singleShot(1000, self._armar_paquetes)
-        elif self.paquetes.armar_un_paso():
-            QTimer.singleShot(30, self._armar_paquetes)
+        if not self.nuevo.quieto(1.5) or self.telon.ocupado():
+            QTimer.singleShot(1000, self._armar_paginas)
+        else:
+            falta.armar_un_paso()
+            QTimer.singleShot(30, self._armar_paginas)
 
     def closeEvent(self, e):
-        self.nuevo.cerrar()             # termina el hilo de la vista en vivo
+        for pagina in (self.nuevo, self.cliente):      # a medio generar: primero queda guardado
+            pagina.terminar()
+        self.nuevo.vista.parar()        # terminan los hilos de la vista en vivo
+        self.cliente.vista.parar()
         super().closeEvent(e)
 
     def ajustar_a_pantalla(self):
@@ -154,29 +254,29 @@ class Ventana(MSFluentWindow):
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
-        if ES_MAC:   # el título va después de los botones de macOS, no encima
-            self.titleBar.move(MARGEN_MAC, 0)
-            self.titleBar.resize(self.width() - MARGEN_MAC, self.titleBar.height())
+        if hasattr(self, "telon") and self.telon.isVisible():
+            self.telon.setGeometry(self.rect())
+
+    def systemTitleBarRect(self, size):
+        """(Mac) Los botones rojo, amarillo y verde van a la izquierda, a la altura del menú (la librería los pone a la derecha)."""
+        return QRect(8, 8, 75, size.height())
 
     def showEvent(self, e):
         super().showEvent(e)
+        if self.focusWidget() is None or self.focusWidget() is self.agenda.buscar:
+            self.agenda.tira.setFocus()      # (si no, en Mac el cursor nace en el buscador y la lupa se abre sola)
         if ES_MAC:   # a veces macOS los esconde al mostrar la ventana: se vuelven a poner
             QTimer.singleShot(150, lambda: self.setSystemTitleBarButtonVisible(True))
 
     # ---------- soltar la captura en cualquier parte de la ventana ----------
     def zona_para_soltar(self, preparar=False):
-        """El recuadro donde va una captura soltada en la ventana: el de «Nuevo», o el del abono si en
-        «Clientes» hay un cliente con saldo. preparar: lo deja a la vista (abre «Pago y captura»)."""
-        actual = self.stackedWidget.currentWidget()
-        if actual is self.nuevo:
+        """Dónde va una captura soltada en la ventana: la de la frase que esté abierta (o None)."""
+        p = self.actual()
+        if p in (self.nuevo, self.cliente) and p.estado != "listo" and not self.telon.ocupado() and \
+                (p is self.nuevo or (p.cliente and p.cliente.saldo > 0)):
             if preparar:
-                self.nuevo.preparar_soltar()
-            return self.nuevo.zona
-        h = self.historial
-        if actual is h and h.actual and h.actual.saldo > 0:
-            if preparar and h.compacto:
-                h._ver_detalle(True)
-            return h.zona
+                p.preparar_soltar()
+            return p.zona
         return None
 
     # Arrastre normal de Qt (Mac). En Windows lo recibe arrastre.activar() con OLE.
@@ -204,49 +304,79 @@ class Ventana(MSFluentWindow):
         e.acceptProposedAction()
         arrastre.entregar(zona, *arrastre.imagen_de_mime(e.mimeData()))
 
+    # ---------- atajos ----------
     def _nuevo(self):
-        self.switchTo(self.nuevo)
-        self.nuevo.limpiar()
+        if getattr(self.actual(), "generando", False):
+            return
+        if self.actual() is self.nuevo:
+            self.nuevo.limpiar()
+            self.nuevo.al_abrir()
+        else:
+            self._abrir_nuevo()
 
     def _buscar(self):
-        self.switchTo(self.historial)
-        self.historial.buscar.setFocus()
-        self.historial.buscar.selectAll()
+        if self.actual() in (self.nuevo, self.cliente):
+            if self.actual().generando:
+                return
+            self.volver()
+        self.switchTo(self.agenda)
+        self.agenda.enfocar_busqueda()
 
     def _generar(self):
-        actual = self.stackedWidget.currentWidget()
-        if actual is self.historial and self.historial.actual:
-            self.historial.generar_abono()
-        elif actual is self.nuevo:
-            self.nuevo.generar()
+        if self.actual() in (self.nuevo, self.cliente) and not self.telon.ocupado():
+            self.actual().generar()
 
     def _pegar(self):
-        foco = QApplication.focusWidget()
-        if isinstance(foco, QLineEdit):
+        """Ctrl+V: una imagen copiada es la captura (aunque se esté escribiendo); un texto va donde se escribe."""
+        foco, mime = QApplication.focusWidget(), QApplication.clipboard().mimeData()
+        p = self.actual()
+        if isinstance(foco, QLineEdit) and (p not in (self.nuevo, self.cliente) or
+                                            (mime.hasText() and mime.text().strip() and not mime.hasImage())):
             foco.paste()
-        elif self.stackedWidget.currentWidget() is self.historial and self.historial.actual:
-            self.historial.zona.pegar()
-        else:
-            self.switchTo(self.nuevo)
-            self.nuevo.pegar()
+        elif p in (self.nuevo, self.cliente):
+            p.pegar()
 
 
-LETRAS_WINDOWS = ["Segoe UI"]
+LETRAS_WINDOWS = ["Poppins", "Segoe UI"]
 
 
 def configurar_letra():
+    estilo.cargar_letras()
     if ES_MAC:
-        # en Mac no existe Segoe UI (la de Windows): se usa la letra del sistema, igual que las apps de Apple
-        setFontFamilies([".AppleSystemUIFont", "Helvetica Neue", "PingFang SC"])
+        setFontFamilies(["Poppins", ".AppleSystemUIFont", "Helvetica Neue"])
     elif sys.platform == "win32":
-        # Solo Segoe UI. Fluent-Widgets pide además «Microsoft YaHei» y «PingFang SC» (letras chinas) como
+        # Poppins (va dentro del programa) y Segoe UI de respaldo. Fluent-Widgets pide además «Microsoft YaHei» y «PingFang SC» (letras chinas) como
         # reemplazo, y con eso Qt revisa TODAS las fuentes instaladas al medir la primera letra: ~0,4 s de
         # arranque. Sin ellas esa revisión solo ocurre si aparece un signo que Segoe UI no trae (un emoji, ✓, ✕);
         # por eso los textos de la interfaz no usan esos signos (ver estilo.Palomita): → ← … · × ● ▲ ▼ sí los trae.
         setFontFamilies(LETRAS_WINDOWS)
 
 
+def _al_abrir(cfg):
+    """En un hilo, para que un disco externo o de red lento no trabe la ventana: Cinema Reservas sabe dónde está el
+    historial y el respaldo queda al día (si hay una carpeta elegida)."""
+    try:
+        reservas.decir_ubicacion()
+    except Exception:
+        traceback.print_exc()
+    if rutas.JUNTO:
+        respaldo.todo(cfg, cfg["carpeta_salida"])
+    else:
+        respaldo.guardar(cfg)
+
+
+def _sin_permiso():
+    import ctypes
+    ctypes.windll.user32.MessageBoxW(None, f"No se puede escribir en la carpeta del programa:\n{rutas.CARPETA_APP}\n\n"
+                                     "Ahí se guardan los clientes y los comprobantes. Revisa que el disco esté "
+                                     "conectado o abre otra vez el instalador y elige otra carpeta.",
+                                     "Comprobantes Cinema Productions", 0x30)
+    return 1
+
+
 def main():
+    if rutas.SIN_PERMISO:
+        return _sin_permiso()
     # El hilo de la ventana recupera Python cada 1 ms (no 5 ms) cuando un hilo de dibujo lo está usando:
     # escribir y mover el mouse siguen fluidos mientras se dibuja la vista o se guarda el comprobante.
     sys.setswitchinterval(0.001)
@@ -260,12 +390,12 @@ def main():
         app.installTranslator(tr)
     configurar_letra()
     cfg = motor.cargar_config()
-    aplicar_tema(cfg.get("tema", "Oscuro"))
+    aplicar_tema(cfg.get("tema", "Claro"))
     setThemeColor(QColor(COLOR_MARCA))
     ventana = Ventana(cfg)
     ventana.show()
     arrastre.activar(ventana)      # Windows: arrastrar desde WhatsApp Web (ver arrastre.py)
-    respaldo.guardar(cfg)          # el historial al día en la carpeta de respaldo (si hay una elegida)
+    threading.Thread(target=_al_abrir, args=(cfg,), daemon=True).start()
     try:  # cierra la pantalla de carga de la versión portable
         import pyi_splash
         pyi_splash.close()
