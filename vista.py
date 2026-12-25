@@ -26,10 +26,28 @@ NITIDA_MS = 450          # sin teclas por este tiempo = ya no se está escribien
 ZOOM_MIN, ZOOM_MAX = 1.0, 4.0   # 1 = ajustada a su lugar
 
 
+def pintar_papel(p, r):
+    """La hoja todavía sin imprimir: solo se adivina, muy clarito, lo que va a llevar."""
+    w, h = r.width(), r.height()
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor("#FBFCFE"))
+    p.drawRect(r)
+    p.setBrush(QColor("#E6E9F2"))
+    p.drawRect(QRectF(r.left(), r.top(), w, h * 0.17))
+    g = h * 0.011
+    for x, y, ancho in ((0.13, 0.235, 0.3), (0.55, 0.235, 0.3), (0.24, 0.325, 0.5), (0.24, 0.355, 0.24),
+                        *((0.24, 0.475 + i * 0.058, 0.32 - 0.05 * (i % 3)) for i in range(6)), (0.13, 0.81, 0.24), (0.5, 0.81, 0.13)):
+        p.drawRoundedRect(QRectF(r.left() + w * x, r.top() + h * y, w * ancho, g), g / 2, g / 2)
+    p.drawRoundedRect(QRectF(r.left() + w * 0.71, r.top() + h * 0.46, w * 0.2, h * 0.29), g, g)
+    p.setBrush(QColor("#D9DDEA"))
+    p.drawRoundedRect(QRectF(r.left() + w * 0.14, r.top() + h * 0.85, w * 0.67, h * 0.07), g, g)
+
+
 class _Lienzo(QWidget):
     """El comprobante flotando sobre el panel, con sombra suave (pintada: no frena la vista en vivo).
     Cada vista nueva reemplaza a la anterior al instante, sin mezclarlas (un fundido cruzado dejaba ver
-    los textos viejos debajo de los nuevos: «efecto fantasma»); solo la primera entra subiendo suavemente."""
+    los textos viejos debajo de los nuevos: «efecto fantasma»). La hoja llega en blanco con su página (ver Vista.vaciar) y la
+    primera se imprime en ella; si no llegó en blanco, entra subiendo."""
 
     MOLDE = 40                 # lado de las esquinas del molde de la sombra (cubre sus curvas y su corrimiento)
 
@@ -38,6 +56,7 @@ class _Lienzo(QWidget):
         self.pm = None         # la imagen (QImage) ya escalada al tamaño en pantalla (nítida)
         self.fuente = None     # la imagen original (QImage): se usa mientras el zoom está animándose
         self.escalando = False
+        self.en_blanco = False      # hay una hoja sin imprimir, esperando la primera imagen
         self._entrada = 1.0    # 0 → 1: la primera imagen sube y aparece
         self.banda = None      # 0 → 1: por dónde va la luz mientras se genera (None: no se está generando)
         self._imprimiendo = False
@@ -45,10 +64,28 @@ class _Lienzo(QWidget):
         self._barrer, self._barrida = False, 1.0      # lo que cambió se revela de arriba abajo (ver Vista.barrer)
         self._foco = self._flash = 0.0      # las esquinas de la cámara que enfocan, y el flash al quedar listo
 
-    def vaciar(self):
-        self.pm = self.fuente = None
-        self._entrada = 0.0
+    def vaciar(self, tam=None):
+        """tam: el tamaño de la hoja en blanco que se queda en su lugar (None: nada)."""
+        for nombre in ("_ani_e", "_ani_barrida", "_ani_hoja"):
+            ani = getattr(self, nombre, None)
+            if ani is not None:
+                ani.stop()
+        self.pm = self.fuente = self._vieja = None
+        self.escalando, self.en_blanco, self._entrada, self._hoja, self._barrida = False, tam is not None, float(tam is not None), 1.0, 1.0
+        if tam is not None:
+            self.resize(round(tam[0]) + 2 * MARGEN_LIENZO, round(tam[1]) + 2 * MARGEN_LIENZO)
         self.update()
+
+    def foto(self):
+        """La hoja como se ve, con su sombra (para que vuele: ver vuelo.Hoja)."""
+        dpr = self.devicePixelRatioF()
+        pm = QPixmap(round(self.width() * dpr), round(self.height() * dpr))
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        self._pintar(p)
+        p.end()
+        return pm
 
     def escalar(self, ancho, alto):
         """Un cuadro del zoom animado: solo cambia el tamaño en pantalla y dibuja la imagen original
@@ -75,18 +112,18 @@ class _Lienzo(QWidget):
             def ya():
                 self._vieja = None
             estilo.animar(self, "_ani_hoja", 0.0, 1.0, 340, hoja, QEasingCurve.OutQuart, ya)
-        elif anterior is not None and self._barrer and self.isVisible() and anterior.size() == pm.size():
-            self._vieja = anterior
+        elif (anterior is None and self.en_blanco or self._barrer and anterior is not None and anterior.size() == pm.size()) and self.isVisible():
+            self._vieja = anterior           # (None: se imprime en la hoja en blanco)
 
             def baja(v):
                 self._barrida = v
                 self.update()
 
             def listo():
-                self._vieja = None
+                self._vieja, self.en_blanco = None, False
             estilo.animar(self, "_ani_barrida", 0.0, 1.0, 420, baja, QEasingCurve.InOutSine, listo)
         self._pasar, self._barrer = 0, False
-        if anterior is None:
+        if anterior is None and self._entrada < 1:
             estilo.animar(self, "_ani_e", 0.0, 1.0, 520, self._paso_e, QEasingCurve.OutQuart)
         else:
             self.update()
@@ -154,9 +191,12 @@ class _Lienzo(QWidget):
             q.drawRoundedRect(r.adjusted(-g, -g + 6, g, g + 6), 6 + g, 6 + g)
 
     def paintEvent(self, e):
-        if not self.pm and not (self.escalando and self.fuente is not None):
-            return
-        p = QPainter(self)
+        if self.pm or self.en_blanco or self.escalando and self.fuente is not None:
+            p = QPainter(self)
+            self._pintar(p)
+            p.end()
+
+    def _pintar(self, p):
         p.setRenderHint(QPainter.Antialiasing)
         m = MARGEN_LIENZO
         r = QRectF(m, m, self.width() - 2 * m, self.height() - 2 * m)
@@ -193,9 +233,14 @@ class _Lienzo(QWidget):
         if self.escalando and self.fuente is not None and not self.fuente.isNull():
             p.setRenderHint(QPainter.SmoothPixmapTransform)   # zoom animándose: la original, al vuelo
             p.drawImage(r, self.fuente, QRectF(self.fuente.rect()))
-        elif self._barrida < 1 and self._vieja is not None and self._hoja >= 1:      # una luz baja y deja atrás lo nuevo
+        elif self.pm is None:
+            pintar_papel(p, r)
+        elif self._barrida < 1 and (self._vieja is not None or self.en_blanco) and self._hoja >= 1:      # una luz baja y deja atrás lo nuevo
             y = r.top() + r.height() * self._barrida
-            p.drawImage(r.topLeft(), self._vieja)
+            if self._vieja is not None:
+                p.drawImage(r.topLeft(), self._vieja)
+            else:
+                pintar_papel(p, r)
             p.save()
             p.setClipRect(QRectF(r.left(), r.top(), r.width(), y - r.top()))
             p.drawImage(r.topLeft(), self.pm)
@@ -228,7 +273,6 @@ class _Lienzo(QWidget):
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(255, 255, 255, round(240 * self._flash ** 1.6)))
             p.drawRect(r)
-        p.end()
 
     def disparar(self):
         """La foto: un flash y ya está."""
@@ -415,10 +459,19 @@ class Vista(QWidget):
     def isRunning(self):
         return self._motor.isRunning()
 
-    def vaciar(self):
-        """Sin comprobante hasta que llegue el siguiente, que entra subiendo (no se ve el del cliente anterior)."""
-        self.lienzo.vaciar()
+    def vaciar(self, en_blanco=False):
+        """Sin comprobante hasta que llegue el siguiente (no se ve el del cliente anterior). en_blanco: mientras, la hoja en
+        blanco está en su lugar y el siguiente se imprime en ella; si no, entra subiendo."""
+        self._ajustado()
+        self.lienzo.vaciar(self._tam() if en_blanco else None)
         self.pix, self.hay = None, False
+
+    def foto(self):
+        """(la hoja como se ve, su lugar en la página), o (None, None) si no hay ninguna."""
+        if self.lienzo.pm is None and not self.lienzo.en_blanco:
+            return None, None
+        w, h = self.lienzo.width(), self.lienzo.height()          # (centrada en píxeles enteros, como la pone el área)
+        return self.lienzo.foto(), QRectF(self.x() + (self.width() - w) // 2, self.y() + (self.height() - h) // 2, w, h)
 
     def dibujar(self):
         self.temporizador.stop()

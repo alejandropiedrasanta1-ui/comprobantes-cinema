@@ -17,7 +17,7 @@ import motor
 import puente_reservas
 import registro
 import respaldo
-from dibujos import Dibujo, Medidor, del_evento
+from dibujos import Dibujo, Medidor, del_evento, salta
 from frase import HuecoCaptura, HuecoFecha, HuecoMonto, cuando, dia_corto
 from pagina import PaginaFrase
 from piezas import Boton
@@ -32,6 +32,7 @@ class _Pagos(QWidget):
         super().__init__(parent)
         self.textos, self._actual, self.px, self._zonas, self._encima = [], 0, 20, [], -1
         self._marca = QRectF()                   # la pastilla blanca: se estira hasta la que se elige
+        self._llegan = 9.0                       # al abrir la página van saltando una tras otra (0 → …)
         self.setMouseTracking(True)
 
     @property
@@ -58,6 +59,18 @@ class _Pagos(QWidget):
             self._marca = QRectF(x0, b.top(), x1 - x0, b.height())
             self.update()
         estilo.animar(self, "_ani_marca", 0.0, 1.0, 340, paso, QEasingCurve.Linear)
+
+    def entrar(self):
+        def paso(v):
+            self._llegan = v
+            self.update()
+        largo = 1.0 + 0.16 * min(6, max(0, len(self.textos) - 1))
+        estilo.animar(self, "_ani_llegan", -0.5, largo, round(360 * (largo + 0.5)), paso, QEasingCurve.Linear)
+
+    def _sitio(self, i):
+        """(cuánto se ve la pastilla i, cuánto le falta para subir a su lugar)."""
+        t = max(0.0, min(1.0, self._llegan - 0.16 * min(i, 6)))
+        return min(1.0, t * 2), self.px * 1.1 * (1 - salta(t))
 
     def poner(self, textos, actual):
         self.textos, self._actual = textos, actual
@@ -103,15 +116,21 @@ class _Pagos(QWidget):
         m = QFontMetricsF(p.font())
         def textos(color):
             p.setPen(QColor(color))
-            for t, r in zip(self.textos, self._zonas):
-                p.drawText(r, Qt.AlignCenter, m.elidedText(t, Qt.ElideRight, r.width() - self.px))
+            for i, (t, r) in enumerate(zip(self.textos, self._zonas)):
+                visto, baja = self._sitio(i)
+                p.setOpacity(visto)
+                p.drawText(r.translated(0, baja), Qt.AlignCenter, m.elidedText(t, Qt.ElideRight, r.width() - self.px))
         p.setPen(Qt.NoPen)
         for i, r in enumerate(self._zonas):
+            visto, baja = self._sitio(i)
+            p.setOpacity(visto)
             p.setBrush(QColor(255, 255, 255, 62 if i == self._encima else 36))
-            p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
+            p.drawRoundedRect(r.translated(0, baja), r.height() / 2, r.height() / 2)
         textos("white")
         if not self._marca.isEmpty():            # y lo que la blanca va tapando, del color de la página
-            r = self._marca
+            visto, baja = self._sitio(self._actual)
+            p.setOpacity(visto)
+            r = self._marca.translated(0, baja)
             camino = QPainterPath()
             camino.addRoundedRect(r, r.height() / 2, r.height() / 2)
             p.fillPath(camino, QColor("white"))
@@ -426,6 +445,7 @@ class ClienteInterface(PaginaFrase):
         """volando: el nombre, la barra y su dibujo ya llegaron desde su día."""
         self.entrar(2 if volando else 0)
         self.medidor.sumar() if volando else self.medidor.entrar()
+        self.pagos.entrar()
         if self.cliente and self.cliente.saldo > 0:
             self.monto.setFocus()
 

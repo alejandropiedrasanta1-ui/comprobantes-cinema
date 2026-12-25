@@ -6,7 +6,9 @@
 //   1. ¿Dónde?       un tanque por disco, lleno hasta donde está ocupado; el ícono del programa salta al que se señala
 //   2. La carpeta    ahí caen el programa, los días de la agenda, los comprobantes y las copias; debajo, su ruta
 //   3. Instalando    el botón se vuelve una mancha que cruza la ventana y todo llueve dentro de la carpeta
-//   4. Listo.        el comprobante sale de la carpeta y se cuentan los clientes que ya están ahí
+//   4. Listo.        el comprobante sale de la carpeta y se cuentan los clientes que ya están ahí; al abrirlo, todo se guarda y el
+//                    ícono salta sobre la carpeta hasta que el programa ya se ve
+// No descarga nada: el programa completo va adentro (letras, diseños, y lo que necesita para dibujar los comprobantes).
 //
 // TODO queda en la carpeta elegida: el programa, DATOS, COMPROBANTES y COPIAS. Afuera solo van los accesos directos y la entrada
 // de «Aplicaciones instaladas». Lo que ya había en otra parte lo trae el propio programa (--mudar, ver mudanza.py).
@@ -35,6 +37,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using Microsoft.Win32;
 
 static class Inst
@@ -201,16 +204,16 @@ static class Inst
         }
     }
 
-    public static void Abrir(string que)
+    public static Process Abrir(string que)
     {
         try
         {
             var psi = new ProcessStartInfo(que);
             psi.WorkingDirectory = Directory.Exists(que) ? que : Path.GetDirectoryName(que);
             psi.UseShellExecute = true;
-            Process.Start(psi);
+            return Process.Start(psi);
         }
-        catch { }
+        catch { return null; }
     }
 
     static void Insistir(Action a)
@@ -687,6 +690,7 @@ class Disco
     public string Raiz, Nombre;
     public long Libre, Total;
     public string No;                          // por qué no se puede (no cabe)
+    public double Nace = -1;                   // cuándo se conectó, si fue con la ventana abierta
 }
 
 class Palabra
@@ -733,6 +737,7 @@ class Lienzo : FrameworkElement
     public Action<string> Instalar = delegate { };
     public Action Cerrar = delegate { }, Minimizar = delegate { };
     public Action<string> Abrir = delegate { };
+    public Action<string> Arrancar = delegate { };             // abre el programa y cierra esta ventana cuando ya se ve
     public bool Quieto;                        // Windows tiene las animaciones apagadas
 
     public Escena Esc = Escena.Discos;
@@ -752,6 +757,10 @@ class Lienzo : FrameworkElement
     int encimaDe = -1;                                         // la columna que se señala
     readonly List<Caida> lluvia = new List<Caida>();
     double ultima, golpe = -9; int caidas;
+    double abriendo = -1;                      // cuándo se tocó «Abrir»
+    List<Disco> llegan;                        // lo último que se leyó de los discos (desde otro hilo)
+    readonly Dictionary<string, Rect> viejas = new Dictionary<string, Rect>();     // dónde estaba cada columna antes de que cambiaran…
+    double tCambio = -9;                                                           // …y cuándo fue
 
     // ---- mouse y teclado
     public readonly List<Zona> Zonas = new List<Zona>();
@@ -816,6 +825,7 @@ class Lienzo : FrameworkElement
     // ================= Tiempo =================
     public void Encolar(string tipo, string texto) { lock (cola) cola.Enqueue(new[] { tipo, texto }); }
     public void PonerFraccion(double f) { Interlocked.Exchange(ref fraccion, f); }
+    public void PonerDiscos(List<Disco> ds) { lock (cola) llegan = ds; }
     void Despertar(double s) { despierto = Math.Max(despierto, t + s); }
 
     // Devuelve si hay que volver a dibujar
@@ -824,7 +834,10 @@ class Lienzo : FrameworkElement
         double dt = Math.Min(0.1, Math.Max(0, ahora - t));
         t = ahora;
         lock (cola) while (cola.Count > 0) { string[] e = cola.Dequeue(); Suceso(e[0], e[1]); }
-        bool mueve = t < despierto || Esc == Escena.Instalando || telon >= 0;
+        List<Disco> ds = null;
+        if (Esc == Escena.Discos && telon < 0 && cae < 0) lock (cola) { ds = llegan; llegan = null; }
+        if (ds != null) CambiarDiscos(ds);
+        bool mueve = t < despierto || Esc == Escena.Instalando || telon >= 0 || abriendo >= 0;
         if (Esc == Escena.Instalando)
         {
             double f = 0.92 * (1 - Math.Exp(-(t - tPaso) / (paso == 1 ? 5.0 : 0.8)));
@@ -854,6 +867,27 @@ class Lienzo : FrameworkElement
     }
 
     double Dur(double s) { return Quieto ? 0.001 : s; }
+
+    // Se conectó o se quitó un disco: los demás se corren y el nuevo sube
+    void CambiarDiscos(List<Disco> ds)
+    {
+        bool iguales = ds.Count == Discos.Count;
+        for (int i = 0; iguales && i < ds.Count; i++) iguales = ds[i].Raiz == Discos[i].Raiz;
+        if (!iguales)
+        {
+            viejas.Clear();
+            for (int i = 0; i <= Discos.Count; i++) viejas[i < Discos.Count ? Discos[i].Raiz : "otra"] = Col(i);
+            tCambio = t; foco = null;
+            Despertar(1.6);
+        }
+        foreach (Disco d in ds)
+        {
+            Disco era = Discos.Find(x => x.Raiz == d.Raiz);
+            d.Nace = era != null ? era.Nace : t;
+            if (era != null && era.Libre != d.Libre) Despertar(0.1);
+        }
+        Discos = ds;
+    }
 
     // El ícono salta a la columna que se señala, como con un resorte; en reposo espera donde ya está instalado (o arriba)
     void MoverIcono(double dt)
@@ -1080,7 +1114,9 @@ class Lienzo : FrameworkElement
         const double hueco = 10, mas = 150;
         int n = Discos.Count;
         double an = n == 0 ? 0 : (W - 2 * M - mas - hueco * n) / n;
-        return new Rect(M + i * (an + hueco), CY, i < n ? an : mas, CA);
+        var c = new Rect(M + i * (an + hueco), CY, i < n ? an : mas, CA);
+        Rect de; double u = Sal((t - tCambio) / Dur(0.5));
+        return u < 1 && viejas.TryGetValue(i < n ? Discos[i].Raiz : "otra", out de) ? Mez(de, c, u) : c;
     }
 
     bool Aqui(Disco d) { return Actual != null && string.Equals(Path.GetPathRoot(Actual), d.Raiz, StringComparison.OrdinalIgnoreCase); }
@@ -1093,8 +1129,9 @@ class Lienzo : FrameworkElement
         int n = Discos.Count;
         for (int i = 0; i <= n; i++)
         {
-            double a = Sal((s - 0.12 - i * 0.07) / Dur(0.75));
             bool otra = i == n;
+            double nace = otra ? -1 : Discos[i].Nace;                      // (recién conectado: sube cuando ya le hicieron lugar)
+            double a = Sal((nace >= 0 ? t - nace - 0.18 : s - 0.12 - i * 0.07) / Dur(0.75));
             string id = otra ? "otra" : "disco" + i;
             Rect c = Col(i);
             double e = Encima(id);
@@ -1105,7 +1142,7 @@ class Lienzo : FrameworkElement
             var g = new Rect(c.X, c.Y, c.Width, c.Height + 7 * e);
             Rec(otra ? MANGO : cabe ? COLORES[i % 3] : C(0xB9BED6), 1, g, 26);
             if (otra) Mas(c, e);
-            else Tanque(disco, g, i, e, Sal((s - 0.45 - i * 0.07) / Dur(1.1)));
+            else Tanque(disco, g, i, e, Sal((nace >= 0 ? t - nace - 0.5 : s - 0.45 - i * 0.07) / Dur(1.1)));
             Foco(id, c, 26, TINTA);
             dc.Pop();
             Rect rr = c; int ii = i;
@@ -1401,15 +1438,23 @@ class Lienzo : FrameworkElement
         Rec(MANGO, 1, new Rect(0, 0, W, H), 0);
         double g = Quieto ? 1 : 1 - Math.Exp(-5 * asi) * Math.Cos(8.5 * asi);
         double salta = Quieto ? 0 : 0.09 * Math.Exp(-7 * asi) * Math.Sin(20 * asi);
-        LaCarpeta(LX, LY, LK, 1, salta, delegate
+        // «Abrir»: todo se guarda en la carpeta, se cierra, y el ícono salta sobre ella mientras el programa aparece
+        const double SALTO = 0.62;
+        double w = abriendo < 0 ? -1 : t - abriendo, hunde = w < 0 ? 0 : 420 * Vai(w / Dur(0.36)), cierra = w < 0 ? 0 : Sal((w - 0.16) / Dur(0.3));
+        double f = w < 0.4 ? -1 : Quieto ? 0.5 : (w - 0.4) % SALTO / SALTO, cayo = w < 0.4 + SALTO ? w - 0.46 : f * SALTO;
+        if (w >= 0.46 && !Quieto) salta = 0.05 * Math.Exp(-9 * cayo) * Math.Cos(22 * cayo);
+        LaCarpeta(LX, LY, LK, 1 - cierra, salta, delegate
         {
-            Abanico(9, 0);
-            if (asi <= 0 || recibo == null) return;
-            double an = 246, al = an * recibo.Height / recibo.Width;       // el comprobante sale de la carpeta
-            dc.PushTransform(new MatrixTransform(Matrix.Identity.Girado(4.5 * g, 1, 4, Mez(-90, -262, g))));
-            for (int i = 7; i > 0; i--) Rec(TINTA, 0.026, new Rect(-an / 2 - i * 2, -al / 2 - i * 2 + 7, an + i * 4, al + i * 4), 5 + i * 2);
-            dc.DrawImage(A(recibo, an * LK), new Rect(-an / 2, -al / 2, an, al));
-            dc.Pop();
+            if (f >= 0)
+            {
+                double sale = w < 0.4 + SALTO / 2 ? -110 : -236;           // (el primer salto es desde adentro)
+                Cosa(0, 0, sale - (w < 0.4 + SALTO / 2 ? 246 : 120) * 4 * f * (1 - f), 14 * Math.Sin(Math.PI * f) * (((int)((w - 0.4) / SALTO)) % 2 == 0 ? 1 : -1), 0.92, 0);
+            }
+            if (hunde >= 420) return;
+            dc.PushClip(new RectangleGeometry(new Rect(-900, -900, 1800, 890)));       // (que no salga por debajo)
+            dc.PushTransform(new TranslateTransform(0, hunde));
+            Asoma(asi, g);
+            dc.Pop(); dc.Pop();
         }, Colors.White, true);
         if (!Quieto && asi > 0 && asi < 2.4)
             for (int i = 0; i < 26; i++)                                    // y saltan las piezas
@@ -1431,12 +1476,24 @@ class Lienzo : FrameworkElement
         double px = M;
         if (cl > 0) px = Contador(cl, cl == 1 ? "cliente" : "clientes", 1, px, s - 0.75);
         if (co > 0) Contador(co, co == 1 ? "comprobante" : "comprobantes", 2, px, s - 0.95);
-        double b = Sal((s - 1.05) / Dur(0.5));
+        double b = Sal((s - 1.05) / Dur(0.5)) * (1 - Lim(w / 0.2));
         // solo si hay algo que saber: un aviso, o que quedó una copia afuera
         string nota = avisos.Count > 0 ? avisos[0] : quedan.Count > 0 ? "Los originales siguen en " + quedan[0] : "";
         if (nota.Length > 0) Texto(media, media.Recortar(nota, 14, 500), 14, M, 496, B(TINTA, 0.75 * b));
-        Rect q = Pastilla("abrir", "Abrir", M, 526, 27, true, MANGO, () => { Abrir(Path.Combine(Carpeta, Inst.EXE)); Cerrar(); }, b);
+        Rect q = Pastilla("abrir", "Abrir", M, 526, 27, true, MANGO, () => { if (abriendo < 0) { abriendo = t; foco = null; Arrancar(Path.Combine(Carpeta, Inst.EXE)); } }, b);
         Redondo("ver", 1, q.Right + 12, 532, 56, () => Abrir(Carpeta), b, true);
+    }
+
+    // Lo que asoma al terminar: las cosas de adentro y el comprobante, que sale
+    void Asoma(double asi, double g)
+    {
+        Abanico(9, 0);
+        if (asi <= 0 || recibo == null) return;
+        double an = 246, al = an * recibo.Height / recibo.Width;
+        dc.PushTransform(new MatrixTransform(Matrix.Identity.Girado(4.5 * g, 1, 4, Mez(-90, -262, g))));
+        for (int i = 7; i > 0; i--) Rec(TINTA, 0.026, new Rect(-an / 2 - i * 2, -al / 2 - i * 2 + 7, an + i * 4, al + i * 4), 5 + i * 2);
+        dc.DrawImage(A(recibo, an * LK), new Rect(-an / 2, -al / 2, an, al));
+        dc.Pop();
     }
 
     // Una ficha que sube contando: los clientes en un día de la agenda, los comprobantes en una hoja
@@ -1585,7 +1642,8 @@ class Ventana : Window
         l.Impedimento = c => Inst.Impedimento(c, Instalacion.HacenFalta(paquete, c));
         l.ElegirCarpeta = c => Elegir.Carpeta(new WindowInteropHelper(this).Handle, c);
         l.Instalar = Instalar;
-        l.Abrir = Inst.Abrir;
+        l.Abrir = q => Inst.Abrir(q);
+        l.Arrancar = Arrancar;
         l.Cerrar = Close;
         l.Minimizar = () => WindowState = WindowState.Minimized;
         if (carpeta != null) l.Ir(carpeta);
@@ -1593,6 +1651,38 @@ class Ventana : Window
         PreviewKeyDown += (s, e) => { l.Tecla(e.Key, (Keyboard.Modifiers & ModifierKeys.Shift) != 0); e.Handled = e.Key != Key.System; };
         Loaded += delegate { l.Focus(); Activate(); };
         Closing += (s, e) => { if (l.Esc == Escena.Instalando) e.Cancel = true; };
+        // un disco que se conecta o se quita con la ventana abierta (se lee en otro hilo: uno dormido puede tardar)
+        int leyendo = 0;
+        var cada = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.5) };
+        cada.Tick += delegate
+        {
+            if (l.Esc != Escena.Discos || Interlocked.Exchange(ref leyendo, 1) == 1) return;
+            ThreadPool.QueueUserWorkItem(delegate { try { l.PonerDiscos(LeerDiscos()); } catch { } finally { Interlocked.Exchange(ref leyendo, 0); } });
+        };
+        cada.Start();
+    }
+
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+
+    // Abre el programa y se queda, con su ícono saltando, hasta que ya se ve
+    void Arrancar(string exe)
+    {
+        Process p = Inst.Abrir(exe);
+        if (p == null) { Close(); return; }
+        Stopwatch lleva = Stopwatch.StartNew();
+        var mira = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+        mira.Tick += delegate
+        {
+            IntPtr h = IntPtr.Zero;
+            bool acabo;
+            try { p.Refresh(); acabo = p.HasExited; if (!acabo) h = p.MainWindowHandle; } catch { acabo = true; }
+            double s = lleva.Elapsed.TotalSeconds;
+            if (s < 1 || h == IntPtr.Zero && !acabo && s < 25) return;
+            mira.Stop();
+            if (h != IntPtr.Zero) SetForegroundWindow(h);
+            Close();
+        };
+        mira.Start();
     }
 
     protected override void OnSourceInitialized(EventArgs e)
@@ -1713,22 +1803,32 @@ static class Demo
         string elegido = cual == "actualizar" ? "disco1" : "disco2";
         double T = 0, instala = -1;
         l.Instalar = c => instala = T;
+        bool usb = cual != "nuevo";
         l.Measure(new Size(Lienzo.W, Lienzo.H));
         l.Arrange(new Rect(0, 0, Lienzo.W, Lienzo.H));
         // el puntero: (cuándo llega, a qué, si hace clic)
         var guion = new List<Tuple<double, string, bool>> {
             Tuple.Create(2.3, elegido == "disco2" ? "disco0" : "otra", false), Tuple.Create(3.5, elegido, true), Tuple.Create(6.6, "instalar", true) };
+        if (cual != "error") guion.Add(Tuple.Create(16.4, "abrir", true));
         var pos = new Point(900, 700);
         int hechos = 0;
-        double fin = cual == "error" ? 14 : 17.5, clic = -9;
+        double fin = cual == "error" ? 14 : 19.2, clic = -9;
         Point de = pos; double tDe = 1.4;
         int dejar = 0;
         for (int f = 0; f / 30.0 < fin; f++)
         {
             T = f / 30.0;
-            if (hechos < guion.Count)
+            if (!usb && T > 1.9)
+            {
+                usb = true;
+                var ds = new List<Disco>(l.Discos);
+                ds.Add(new Disco { Raiz = "F:\\", Nombre = "Memoria USB", Libre = 41 * G, Total = 119 * G });
+                l.PonerDiscos(ds);
+            }
+            if (hechos < guion.Count && (guion[hechos].Item2 != "abrir" || T > 14.6))
             {
                 Tuple<double, string, bool> g = guion[hechos];
+                if (g.Item2 == "abrir" && tDe < 14.6) { de = pos; tDe = 14.6; }
                 Point a = l.Centro(g.Item2);
                 double u = Math.Max(0, Math.Min(1, (T - tDe) / Math.Max(0.1, g.Item1 - 0.15 - tDe)));
                 u = u * u * (3 - 2 * u);

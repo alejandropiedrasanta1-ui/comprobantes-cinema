@@ -8,7 +8,8 @@ from PySide6.QtGui import QBrush, QColor, QFontMetricsF, QPainter, QPainterPath,
 from PySide6.QtWidgets import QAbstractButton, QGraphicsOpacityEffect, QWidget
 
 import estilo
-from dibujos import dibujar
+from dibujos import asienta, dibujar
+from vuelo import Hoja, Mas, brocha, emparejar, entre_rect, pintar_agua
 
 
 def entre(v, minimo, maximo):
@@ -419,12 +420,12 @@ class Fiesta(QWidget):
 
 class Telon(QWidget):
     """Lo que se mueve entre pantallas, por encima de todo: el día tocado crece hasta ser su página (abrir) y la página se
-    encoge hasta ser su día (cerrar), con su nombre, su barra y su dibujo volando de un lugar a otro (vuelo.py); «Nuevo
-    comprobante» se abre en círculo (circulo); entre Agenda, Paquetes y Ajustes se pasa de lado (pasar); y el tema cambia
-    en círculo (destapar).
+    encoge hasta ser su día (cerrar), con su nombre, su barra y su dibujo volando de un lugar a otro (vuelo.py); la columna
+    mango hace lo mismo con «Nuevo comprobante» (que con el teclado, desde otra pantalla, se abre en círculo); entre Agenda,
+    Paquetes y Ajustes los bloques de una se transforman en los de la otra (transformar); y el tema cambia en círculo (destapar).
 
     Trabaja sobre fotos de las pantallas y es opaca: mientras se mueve, lo de abajo no se vuelve a pintar."""
-    ABRE, CIERRA, PASA = 470, 480, 340
+    ABRE, CIERRA, PASA, CAMBIA = 430, 480, 340, 540
 
     def __init__(self, ventana):
         super().__init__(ventana)
@@ -434,8 +435,9 @@ class Telon(QWidget):
 
     def _limpiar(self):
         self.fondo = self.encima = self.color_final = None      # fotos: lo que queda debajo y lo que se va
-        self.color, self.actores, self.u = QColor(estilo.BODA), [], 0.0
-        self.caja, self.radio, self.circ, self.lado, self.hueco = None, 0.0, None, 0, False
+        self.color, self.actores = QColor(estilo.BODA), []
+        self.u = self.tiempo = 0.0                # por dónde va lo que se mueve · el tiempo que lleva (parejo)
+        self.caja, self.radio, self.circ, self.lado, self.hueco, self.pares = None, 0.0, None, 0, False, None
 
     def ocupado(self):
         return self.isVisible()
@@ -456,8 +458,10 @@ class Telon(QWidget):
         self.show()
 
     def _mover(self, ms, fin, curva=None):
-        def paso(u):
-            self.u = u
+        curva = QEasingCurve(curva or estilo.SUAVE)
+
+        def paso(t):
+            self.tiempo, self.u = t, curva.valueForProgress(t)
             self.update()
 
         def terminar():
@@ -466,26 +470,28 @@ class Telon(QWidget):
             finally:
                 self.hide()
                 self._limpiar()
-        self.u = 0.0
+        self.u = self.tiempo = 0.0
         self.repaint()                    # el primer cuadro ya, antes de contar el tiempo
-        estilo.animar(self, "_ani", 0.0, 1.0, ms, paso, curva or estilo.SUAVE, terminar)
+        estilo.animar(self, "_ani", 0.0, 1.0, ms, paso, QEasingCurve.Linear, terminar)
 
     # ---------- abrir ----------
-    def abrir(self, fondo, color, desde, radio, sale, actores, al_llenar):
-        """fondo: foto de la agenda; desde: el día; sale: pintar(p) lo del día que se desvanece."""
+    def abrir(self, fondo, color, desde, radio, sale, actores, al_llenar, color_inicio=None):
+        """fondo: foto de la agenda; desde: el día; sale: pintar(p) lo del día que se desvanece; color_inicio: si no empieza del
+        color de la página (la columna mango)."""
         if not estilo.ANIMAR:
             return al_llenar()
         self._limpiar()
         self.fondo, self.color, self.actores = fondo, QColor(color), actores
+        self.color_final = color_inicio
         self.caja, self.radio, self._sale = (QRectF(desde), None), radio, sale
         self._empezar(self.ABRE)
         self._mover(self.ABRE, al_llenar)
 
-    def circulo(self, fondo, color, centro, al_llenar):
+    def circulo(self, fondo, color, centro, al_llenar, actores=()):
         if not estilo.ANIMAR:
             return al_llenar()
         self._limpiar()
-        self.fondo, self.color = fondo, QColor(color)
+        self.fondo, self.color, self.actores = fondo, QColor(color), actores
         w, h = self.parentWidget().width(), self.parentWidget().height()
         self.circ = (QPointF(centro), max(math.hypot(centro.x() - x, centro.y() - y) for x in (0, w) for y in (0, h)))
         self._empezar(self.ABRE)
@@ -521,6 +527,74 @@ class Telon(QWidget):
         self._empezar(self.PASA)
         self._mover(self.PASA, al_llegar, QEasingCurve.Linear)
 
+    def transformar(self, antes, despues, lado, bloques, al_llegar):
+        """Los bloques de una pantalla se vuelven los de la otra: viajan, se parten o se juntan, y su color nuevo los llena desde
+        abajo. antes y despues: fotos; bloques: (los de antes, los de después), ver vuelo.Bloque; lado: por dónde empieza la ola."""
+        if not estilo.ANIMAR:
+            return al_llegar()
+        if not all(any(not b.chico for b in x) for x in bloques):          # (la agenda vacía no tiene bloques)
+            return self.pasar(antes, despues, lado, al_llegar)
+        self._limpiar()
+        self.fondo, self.encima, self.lado = despues, antes, lado
+        pares = emparejar(*bloques)
+        w = max(1.0, float(self.parentWidget().width()))
+        espera = [0.16 * (x[1].center().x() / w if lado < 0 else 1 - x[1].center().x() / w) for x in pares]
+        self.pares = list(zip(pares, espera))
+        self.arriba = [min(b.r.top() for b in x) for x in bloques]          # (de ahí para arriba, el título)
+        self.abajo = [max(b.r.bottom() for b in x) for x in bloques]        # (y de ahí para abajo, lo demás)
+        self._empezar(self.CAMBIA)
+        self._mover(self.CAMBIA, al_llegar, QEasingCurve.Linear)
+
+    def _pintar_cambio(self, p, u):
+        """(transformar) Un cuadro."""
+        if u <= 0:
+            return p.drawPixmap(0, 0, self.encima)
+        w, h, fondo = self.width(), self.height(), estilo.c("fondo")
+        p.fillRect(self.rect(), fondo)
+        sale, llega = entre(1 - u / 0.24, 0.0, 1.0), entre((u - 0.3) / 0.36, 0.0, 1.0)
+        llega = 1 - (1 - llega) ** 3
+        for foto, visto, sube, arriba, abajo in ((self.encima, sale, -18 * (1 - sale), self.arriba[0], self.abajo[0]),
+                                                 (self.fondo, llega, 26 * (1 - llega), self.arriba[1], self.abajo[1])):
+            if visto > 0:
+                p.setOpacity(visto)
+                for y0, y1, d in ((0, math.floor(arriba) - 1, round(sube)), (math.ceil(abajo) + 1, h, 0)):
+                    if y1 > y0:
+                        p.fillRect(QRectF(0, y0 + d, w, y1 - y0), brocha(foto, 0, d))
+        p.setPen(Qt.NoPen)
+        for (de, a, era, es, antes, despues), espera in self.pares:
+            t = asienta((u - espera) / 0.8)
+            r = entre_rect(de, a, t)
+            if r.width() < 2 or r.height() < 2:
+                continue
+            radio = min(era.radio + (es.radio - era.radio) * min(1.0, t), r.width() / 2, r.height() / 2)
+            llega = (u - espera - 0.3) / 0.24
+            if despues and llega >= 1 and r.width() <= es.r.width() + 0.5 and r.height() <= es.r.height() + 0.5:
+                self._trozo(p, self.fondo, es, r, radio, 1.0)  # (ya es como en la foto: lo de abajo no se vería)
+                continue
+            otro, seco = era.color != es.color, r.bottom()
+            p.setOpacity(1.0)
+            p.setPen(Qt.NoPen)
+            p.setBrush(es.color if t >= 0.995 else era.color)
+            p.drawRoundedRect(r, radio, radio)
+            if otro and 0 < t < 0.995:                         # el color nuevo sube como agua
+                seco = pintar_agua(p, r, radio, es.color, t * 1.15)
+            visto = 1 - (u - espera * 0.5) / 0.2               # lo escrito: lo de antes se va (sobre lo que falta por llenar)…
+            if antes and visto > 0 and t < 0.995:
+                p.setClipRect(QRectF(r.left(), r.top(), r.width(), seco - r.top()))
+                self._trozo(p, self.encima, era, r, radio, min(1.0, visto))
+                p.setClipping(False)
+            if despues and llega > 0:                          # …y lo de ahora llega
+                self._trozo(p, self.fondo, es, r, radio, min(1.0, llega))
+        p.setOpacity(1.0)
+
+    @staticmethod
+    def _trozo(p, foto, bloque, r, radio, visto):
+        """Lo que ese bloque tiene dentro en la foto, pegado a la esquina de donde va ahora."""
+        caja = QRectF(r.x(), r.y(), min(r.width(), bloque.r.width()), min(r.height(), bloque.r.height()))
+        p.setOpacity(visto)
+        p.setBrush(brocha(foto, r.x() - bloque.r.x(), r.y() - bloque.r.y()))
+        p.drawRoundedRect(caja, min(radio, caja.width() / 2), min(radio, caja.height() / 2))
+
     def destapar(self, antes, despues, centro, al_terminar=None):
         """Lo nuevo se abre en círculo sobre lo de antes (cambiar de tema, o de boda a XV años)."""
         if not estilo.ANIMAR:
@@ -552,17 +626,21 @@ class Telon(QWidget):
             p.setBrush(tela)
             p.drawEllipse(self.circ[0], self.circ[1] * u, self.circ[1] * u)
             return p.end()
+        if self.pares is not None:                            # transformar
+            self._pintar_cambio(p, u)
+            return p.end()
         if self.lado:                                         # pasar
             # lo de antes se va de lado y, ya sin él, llega lo nuevo (nunca se ven encimadas)
             p.fillRect(self.rect(), estilo.c("fondo"))
             d, corte = min(110.0, w * 0.06) * self.lado, 0.36
             if u < corte:
+                x = -d * 0.5 * u / corte
                 p.setOpacity(1 - u / corte)
-                p.drawPixmap(QPointF(-d * 0.5 * u / corte, 0), self.encima)
+                p.fillRect(QRectF(x, 0, w, self.height()), brocha(self.encima, x))
             else:
                 t = 1 - (1 - (u - corte) / (1 - corte)) ** 3
                 p.setOpacity(min(1.0, t * 1.5))
-                p.drawPixmap(QPointF(d * (1 - t), 0), self.fondo)
+                p.fillRect(QRectF(d * (1 - t), 0, w, self.height()), brocha(self.fondo, d * (1 - t)))
             return p.end()
         if self.caja is None and self.circ is None:           # cubrir
             p.drawPixmap(0, 0, self.encima)
@@ -575,27 +653,32 @@ class Telon(QWidget):
         p.setBrush(self.color)
         if self.circ is not None:
             p.drawEllipse(self.circ[0], self.circ[1] * u, self.circ[1] * u)
+            p.setClipRegion(QRegion(QRectF(self.circ[0].x() - self.circ[1] * u, self.circ[0].y() - self.circ[1] * u,
+                                           2 * self.circ[1] * u, 2 * self.circ[1] * u).toRect(), QRegion.Ellipse))
+            for actor in self.actores:
+                actor.pintar(p, u, self.tiempo)
             return p.end()
         de, a = self.caja
         if a is None and de is None:                          # cerrar sin día: se desvanece la página
             p.setOpacity(1 - u)
-            p.drawPixmap(0, 0, self.encima)
+            p.fillRect(self.rect(), brocha(self.encima))
             return p.end()
         abre = a is None
         r, chico, t = self._crecido()
         radio = self.radio * (1 - t)
-        if self.color_final is not None:
-            p.setBrush(estilo.mezclar(self.color, self.color_final, min(1.0, u / 0.5)))
-        p.drawRoundedRect(r, radio, radio)
+        if self.color_final is None:
+            p.drawRoundedRect(r, radio, radio)
+        else:                                                 # la columna mango: un color sube dentro del otro
+            uno, otro = (self.color_final, self.color) if abre else (self.color, self.color_final)
+            p.setBrush(QColor(uno))
+            p.drawRoundedRect(r, radio, radio)
+            pintar_agua(p, r, radio, otro, self.tiempo / 0.5)
         dura = 0.16 if self.actores else 0.4                  # (si algo vuela, los renglones se quitan antes de estorbarle)
         if not abre and self.encima is not None and u < dura:  # la página se va
-            camino = QPainterPath()
-            camino.addRoundedRect(r, radio, radio)
-            p.save()
-            p.setClipPath(camino)
             p.setOpacity(1 - u / dura)
-            p.drawPixmap(0, 0, self.encima)
-            p.restore()
+            p.setBrush(brocha(self.encima))
+            p.drawRoundedRect(r, radio, radio)
+            p.setOpacity(1.0)
         visto = entre(1 - t / (0.45 if abre else 0.7), 0.0, 1.0)                 # lo propio del día (mes, número…) se va o llega con él
         if visto > 0 and self._sale is not None:
             p.save()
@@ -605,7 +688,13 @@ class Telon(QWidget):
             self._sale(p)
             p.restore()
         for actor in self.actores:
-            actor.pintar(p, u)
+            if isinstance(actor, (Hoja, Mas)):
+                if abre:                                      # (la hoja llega dentro de su página, no por encima de la agenda)
+                    p.setClipRect(r)
+                actor.pintar(p, u, self.tiempo)
+                p.setClipping(False)
+            else:
+                actor.pintar(p, u)
         p.end()
 
 

@@ -95,6 +95,7 @@ jobs:
           "$INST" --demo & DEMO=$!
           sleep 2.4; screencapture -x capturas/6a_instalador_pasos.png || true
           sleep 3.6; screencapture -x capturas/6b_instalador_listo.png || true
+          sleep 2.2; screencapture -x capturas/6b2_instalador_abriendo.png || true
           kill $DEMO || true
           "$INST" --demo-error & DEMO=$!
           sleep 5.5; screencapture -x capturas/6c_instalador_error.png || true

@@ -2,8 +2,10 @@
 a aparecer, sino que viajan hasta su lugar en la página (y regresan al cerrarla).
 
 Cada actor se crea con dónde está al principio y al final, y se pinta con pintar(p, u), u de 0 a 1."""
+import math
+
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QPainter, QPainterPath
+from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QTransform
 from PySide6.QtWidgets import QWidget
 
 import estilo
@@ -20,6 +22,15 @@ def entre_rect(a, b, u):
     return QRectF(entre(a.x(), b.x(), u), entre(a.y(), b.y(), u), entre(a.width(), b.width(), u), entre(a.height(), b.height(), u))
 
 
+def brocha(foto, dx=0.0, dy=0.0):
+    """La foto como brocha, corrida eso (en píxeles enteros: solo se copia). Medio transparente, pintar una caja con ella cuesta la
+    tercera parte que drawPixmap."""
+    d = foto.devicePixelRatio()
+    b = QBrush(foto)
+    b.setTransform(QTransform(1 / d, 0, 0, 1 / d, round(dx * d) / d, round(dy * d) / d))
+    return b
+
+
 class Palabra:
     """Una palabra que viaja y cambia de tamaño y de grosor a la vez: de los puntos de una letra a los de la otra."""
 
@@ -30,6 +41,7 @@ class Palabra:
         for _, _, peso in (de, a):
             t = QPainterPath()
             t.addText(0, 0, estilo.letra(REF, peso), texto)
+            t.setFillRule(Qt.WindingFill)                 # (los trazos de una letra variable se enciman: sin esto quedan rayitas)
             self.trazos.append(t)
         t0, t1 = self.trazos
         n = t0.elementCount()
@@ -133,6 +145,120 @@ class Marca:
         p.setOpacity(entre(self.de[1], self.a[1], u))
         p.drawPixmap(entre_rect(self.de[0], self.a[0], u), self.pm, QRectF(self.pm.rect()))
         p.restore()
+
+
+class Hoja:
+    """El comprobante. Al abrir una página llega de abajo, un poco girado, y se endereza al caer en su lugar; al cerrarla recién
+    hecho (guardar: el sitio de su día donde se mete), se encoge hasta él."""
+
+    def __init__(self, pm, lugar, guardar=None, desde=0.12):
+        """desde: cuándo empieza a verse (si algo más vuela, después de que pase)."""
+        self.pm, self.lugar, self.guardar, self.desde = pm, QRectF(lugar), guardar, desde
+
+    def pintar(self, p, u, tiempo):
+        r = self.lugar
+        if self.guardar is None:
+            t = (tiempo - self.desde) / (1 - self.desde)
+            if t <= 0:
+                return
+            t = 1 - (1 - t) ** 2.4
+            c, giro, k, visto = r.center() + QPointF(r.width() * 0.26 * (1 - t), r.height() * 0.66 * (1 - t)), 9 * (1 - t), 0.86 + 0.14 * t, 1.0
+        else:
+            t = min(1.0, tiempo / 0.86)
+            if t >= 1:
+                return
+            hasta = self.guardar.center()
+            c = QPointF(entre(r.center().x(), hasta.x(), t), entre(r.center().y(), hasta.y(), t) - r.height() * 0.2 * math.sin(math.pi * t))
+            k = entre(1.0, max(0.04, self.guardar.width() * 0.5 / r.width()), t ** 0.55)
+            giro, visto = -14 * math.sin(math.pi * min(1.0, t * 1.1)), min(1.0, (1 - t) / 0.16)
+        p.save()
+        p.setOpacity(p.opacity() * visto)
+        p.translate(c)
+        if giro or k != 1:
+            p.rotate(giro)
+            p.scale(k, k)
+            p.setRenderHint(QPainter.SmoothPixmapTransform)
+        p.drawPixmap(QRectF(-r.width() / 2, -r.height() / 2, r.width(), r.height()), self.pm, QRectF(self.pm.rect()))
+        p.restore()
+
+
+class Mas:
+    """El «+» de la columna mango: gira y se hace chiquito hasta donde va a nacer el dibujo del evento."""
+
+    def __init__(self, centro, lado, hasta):
+        self.centro, self.lado, self.hasta = QPointF(centro), lado, QPointF(hasta)
+
+    def pintar(self, p, u, tiempo):
+        lado = self.lado * (1 - tiempo) ** 1.25
+        g = max(2.0, lado * 14 / 96)
+        p.save()
+        p.translate(entre(self.centro.x(), self.hasta.x(), u), entre(self.centro.y(), self.hasta.y(), u))
+        p.rotate(360 * (1 - (1 - tiempo) ** 2))
+        p.setPen(Qt.NoPen)
+        p.setBrush(estilo.mezclar(estilo.TINTA, "white", min(1.0, tiempo * 3)))
+        p.drawRoundedRect(QRectF(-lado / 2, -g / 2, lado, g), g / 2, g / 2)
+        p.drawRoundedRect(QRectF(-g / 2, -lado / 2, g, lado), g / 2, g / 2)
+        p.restore()
+
+
+def pintar_agua(p, r, radio, color, lleno):
+    """El color que sube dentro de un bloque: con una ola, hasta que llega a las esquinas de arriba. Devuelve hasta dónde va."""
+    y = r.bottom() - r.height() * min(1.0, lleno)
+    p.setBrush(QColor(color))
+    if y - r.top() > radio + 10:
+        ola, w3, lados = min(14.0, r.height() * 0.05), r.width() / 3, min(y, r.bottom() - radio)
+        agua = QPainterPath(QPointF(r.left(), lados))
+        agua.cubicTo(r.left() + w3, y - 2 * ola, r.left() + 2 * w3, y + 2 * ola, r.right(), lados)
+        agua.lineTo(r.right(), r.bottom() - radio)
+        agua.quadTo(r.bottomRight(), QPointF(r.right() - radio, r.bottom()))
+        agua.lineTo(r.left() + radio, r.bottom())
+        agua.quadTo(r.bottomLeft(), QPointF(r.left(), r.bottom() - radio))
+        agua.closeSubpath()
+        p.drawPath(agua)
+    else:
+        p.save()
+        p.setClipRect(QRectF(r.left() - 1, y, r.width() + 2, r.bottom() - y + 1), Qt.IntersectClip)
+        p.drawRoundedRect(r, radio, radio)
+        p.restore()
+    return y
+
+
+class Bloque:
+    """Un bloque de color de una pantalla principal (un día, un paquete, un ajuste): su lugar, su color y su esquina."""
+    __slots__ = ("r", "color", "radio", "chico")
+
+    def __init__(self, r, color, radio, chico=False):
+        """chico: nace de debajo de los grandes (los extras de Paquetes)."""
+        self.r, self.color, self.radio, self.chico = QRectF(r), QColor(color), radio, chico
+
+
+def emparejar(antes, despues):
+    """Quién se vuelve quién al pasar de una pantalla a otra: [(de, a, bloque de antes, bloque de después, si lleva lo escrito
+    antes, si lleva lo escrito después)]. Los grandes van de izquierda a derecha: si llegan más, uno se parte (salen todos de su
+    lugar, uno encima del otro); si llegan menos, varios se juntan. Los chicos salen de debajo de los grandes (o se guardan ahí)."""
+    def en_orden(bloques):
+        return sorted((b for b in bloques if not b.chico), key=lambda b: (round(b.r.center().x() / 40), b.r.y()))
+    a, b = en_orden(antes), en_orden(despues)
+    pares = []
+    if a and b:
+        muchos, pocos = (b, a) if len(b) >= len(a) else (a, b)
+        grupos = {}
+        for j in range(len(muchos)):
+            grupos.setdefault(j * len(pocos) // len(muchos), []).append(muchos[j])
+        for i, grupo in grupos.items():
+            for uno in grupo:                  # (el último queda encima: ese lleva lo escrito del que se parte o en el que se juntan)
+                ultimo, x = uno is grupo[-1], pocos[i]
+                pares.append((x.r, uno.r, x, uno, ultimo, True) if muchos is b else (uno.r, x.r, uno, x, True, ultimo))
+
+    def debajo(x, grandes):
+        piso = max(g.r.bottom() for g in grandes) - 60
+        g = min((g for g in grandes if g.r.bottom() >= piso), key=lambda g: abs(g.r.center().x() - x.r.center().x()))
+        w = min(x.r.width(), g.r.width() * 0.8)
+        izq = min(max(x.r.center().x() - w / 2, g.r.left() + g.radio), max(g.r.left(), g.r.right() - g.radio - w))
+        return QRectF(izq, g.r.bottom() - x.r.height() - 4, w, x.r.height())
+    # (los chicos primero: se pintan debajo de los grandes, de donde salen)
+    return [(x.r, debajo(x, b), x, x, True, False) for x in antes if x.chico and b] + \
+        [(debajo(x, a), x.r, x, x, False, True) for x in despues if x.chico and a] + pares
 
 
 def pintar_barra(p, r, lleno, fondo=66):

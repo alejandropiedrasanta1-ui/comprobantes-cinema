@@ -41,6 +41,14 @@ def frena(t):
     return 1 - (1 - _lim(t)) ** 4
 
 
+def asienta(t):
+    """De 0 a 1 como un bloque que se desliza: arranca suave, llega pronto y se pasa apenas antes de quedarse."""
+    t = _lim(t)
+    if t in (0.0, 1.0):
+        return t
+    return 1 - math.exp(-6 * t) * (math.cos(4 * t) + 1.5 * math.sin(4 * t)) - 0.0044 * t ** 3
+
+
 def _linea(p, color, ancho, relleno=None):
     p.setPen(QPen(QColor(color), ancho, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
     p.setBrush(QColor(relleno) if relleno is not None else Qt.NoBrush)
@@ -690,8 +698,9 @@ def _cifra(texto, px, peso, espacio, color, dpr):
 
 
 def rodar(p, punto, valor, px, color, dpr, peso=600, espacio=-0.028):
-    """Un monto que cambia como un cuentakilómetros: cada cifra rueda, y arrastra a la de su izquierda al pasar de 9 a 0.
-    punto: dónde empieza su línea de base. valor puede ir a medio camino entre dos enteros."""
+    """Un monto que cambia como un cuentakilómetros: cada cifra rueda, y arrastra a la de su izquierda al pasar de 9 a 0 (ni un poco
+    antes: de 140,000 a 139,300 se leería «149,…»). punto: dónde empieza su línea de base. valor puede ir a medio camino entre
+    dos enteros."""
     valor = max(0.0, valor)
     x, base = punto.x(), punto.y()
     color = QColor(color).name()
@@ -702,12 +711,13 @@ def rodar(p, punto, valor, px, color, dpr, peso=600, espacio=-0.028):
     p.drawPixmap(QPointF(x - px * 0.06, base - px * 0.98), pm)
     x += avance
     cifras = len(str(int(valor)))
+    ruedan = [valor % 1]                      # cuánto lleva rodado cada una hacia la que sigue
+    for i in range(1, cifras):
+        ruedan.append(ruedan[-1] if int(valor // 10 ** (i - 1)) % 10 == 9 else 0.0)
     p.save()
     p.setClipRect(QRectF(x - px * 0.1, base - px * 0.8, px * 9, px * 1.0))
     for i in range(cifras - 1, -1, -1):
-        unidad = 10 ** i
-        d = int(valor // unidad) % 10
-        pasa = valor % 1 if i == 0 else max(0.0, (valor % unidad) / unidad * 10 - 9)       # cuánto lleva rodado hacia la que sigue
+        d, pasa = int(valor // 10 ** i) % 10, ruedan[i]
         a, wa = pieza(str(d))
         b, wb = pieza(str((d + 1) % 10))
         p.drawPixmap(QPointF(x - px * 0.06, base - px * 0.98 - pasa * px), a)
@@ -880,8 +890,10 @@ class Medidor(QWidget):
         estilo.animar(self, "_ani_luz", 0.0, 1.0, 1300, paso, QEasingCurve.InOutSine)
 
     def sumar(self):
-        """Lo de ahora (las rayas) crece desde lo ya pagado."""
+        """Lo de ahora (las rayas) crece desde lo ya pagado; si no hay, una luz recorre la barra."""
         pagado, ahora, falta = self._v
+        if ahora <= 0:
+            return self.gesto()
 
         def paso(t):
             self._v, self.fase = [pagado, ahora * t, falta], t

@@ -19,6 +19,7 @@ from frase import HuecoMonto
 from lista import MAX_SERVICIOS
 from paneles import Elegir
 from piezas import Boton
+from vuelo import Bloque
 from ui_agenda import escala
 from ui_comun import NOMBRES_PAQUETE, aviso, q, servicio_legible
 from vida import Motor, Resorte, Vida
@@ -152,6 +153,7 @@ class _Tablero(QWidget):
         self.fantasma = self._agarre = None
         self.escala_fija = None                    # (menor, mayor) mientras se jala un precio
         self.estrella, self.en_piso, self.px_extra = 0.0, False, 14      # en_piso: a punto de entrar, todavía vacía
+        self.paradas = False
         self.motor = Motor(self, self.paso, self.asentar)
         self.editor = _Precio(self)
         self.editor.valueChanged.connect(self._escrito)
@@ -369,31 +371,33 @@ class _Tablero(QWidget):
             self.update(0, max(0, int(self.techo - 90 * k)), self.width(), math.ceil(self.piso - max(0, self.techo - 90 * k)) + 2)
         return vivo
 
-    def preparar(self):
-        """Antes de llegar a la pantalla: las columnas en el piso, vacías."""
-        self.en_piso = True
+    def preparar(self, paradas=False):
+        """Antes de llegar a la pantalla: las columnas en el piso, vacías. paradas: ya en su sitio (los bloques de la otra pantalla
+        se vuelven ellas); solo les faltan sus servicios."""
+        self.en_piso, self.paradas = True, paradas
         self.asentar()
         self._al_piso()
 
     def _al_piso(self):
         for c in self.columnas:
-            c.h.x, c.num.x, c.espera = 0.0, 0.0, 9e9
+            if not self.paradas:
+                c.h.x, c.num.x, c.espera = 0.0, 0.0, 9e9
             for b in (*c.bloques, c.mas):
                 b.entra.x, b.espera = 0.0, 9e9
-        for x in self.extras:
+        for x in self.extras if not self.paradas else ():
             x.corre.x, x.espera = 1.0, 9e9
 
     def entrar(self):
         """Las columnas se levantan una tras otra, los servicios les caen adentro y los extras llegan rodando."""
         self.en_piso = False
         for i, c in enumerate(self.columnas):
-            c.espera = 0.02 + i * 0.08
+            c.espera = 0.0 if self.paradas else 0.02 + i * 0.08
             for j, b in enumerate((*c.bloques, c.mas)):
                 b.entra.ya(0.0)
-                b.entra.meta, b.cae, b.espera = 1.0, True, 0.26 + i * 0.08 + j * 0.045
+                b.entra.meta, b.cae, b.espera = 1.0, True, (0.0 if self.paradas else 0.26) + i * 0.05 + j * 0.04
                 b.x.ya()
                 b.y.x, b.y.v = c.h.meta - self.CABEZA * self.k * 0.8, 0.0
-        for j, x in enumerate(self.extras):
+        for j, x in enumerate(self.extras if not self.paradas else ()):
             x.corre.ya(1.0)
             x.corre.meta, x.espera = 0.0, 0.3 + j * 0.05
         self.motor.despertar()
@@ -1067,12 +1071,18 @@ class PaquetesInterface(QWidget):
         p.fillRect(self.rect(), estilo.c("fondo"))
         p.end()
 
-    def preparar(self):
-        """Antes de llegar: las columnas en el piso. entrar(): se levantan y se llenan."""
+    def preparar(self, con_bloques=False):
+        """Antes de llegar: las columnas en el piso (con_bloques: ya paradas). entrar(): se levantan y se llenan."""
         self.armar_un_paso()
         if self.tablero.size() != self.size():
             self._acomodar()
-        self.tablero.preparar()
+        self.tablero.preparar(con_bloques)
+
+    def bloques(self):
+        """Las columnas y, chicos, los extras (ver ui_agenda.AgendaInterface.bloques)."""
+        t = self.tablero
+        return [Bloque(t.rect_columna(c), t.color(c), min(30 * t.k, c.h.x / 2)) for c in t.columnas if c.h.x > 12] + \
+            [Bloque(x.r, estilo.OTRO, x.r.height() * 0.27, chico=True) for x in t.extras]
 
     def entrar(self):
         self.tablero.entrar()

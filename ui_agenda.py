@@ -18,7 +18,7 @@ from dibujos import del_evento, dibujar, dibujar_suave, frena, marca, rodar, sal
 from frase import cuando
 from piezas import Boton, Fiesta, entre
 from vida import Motor, Resorte, Vida, despierto, gesto
-from vuelo import Barra, Figura, Junto, Marca, Palabra, Suelta, entre_rect, pintar_barra
+from vuelo import Barra, Bloque, Figura, Junto, Marca, Palabra, Suelta, entre_rect, pintar_barra
 from ui_comun import CTRL, MESES, NOMBRES_PAQUETE, q, telefono_corto
 
 
@@ -256,8 +256,7 @@ class _Nuevo(QWidget):
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        r, k = QRectF(self.rect()).adjusted(0, Tira.AIRE, 0, 0), self.k
-        r.translate(0, -8 * k * self._encima)
+        r, k = self.lugar(), self.k
         if self._abajo:
             r.adjust(3, 5, -3, -5)
         p.setPen(Qt.NoPen)
@@ -270,19 +269,28 @@ class _Nuevo(QWidget):
             p.drawRoundedRect(r.adjusted(5, 5, -5, -5), 26 * k, 26 * k)
         p.end()
 
-    def contenido(self, p, r):
+    def lugar(self):
+        """La columna como se ve (levantada si se señala), desde su esquina."""
+        return QRectF(self.rect()).adjusted(0, Tira.AIRE, 0, 0).translated(0, -8 * self.k * self._encima)
+
+    def mas(self, r):
+        """(centro, lado) del más en la columna r."""
+        lado = 96 * self.k
+        return QPointF(r.left() + 34 * self.k + lado / 2, r.top() + 46 * self.k + lado / 2), lado
+
+    def contenido(self, p, r, mas=True):
         """El más y, si hay un comprobante a medias, de quién es (en r)."""
         k, tinta = self.k, QColor(estilo.TINTA)
         p.setPen(Qt.NoPen)
         p.setBrush(tinta)
-        lado, g = 96 * k, 14 * k
-        c = QPointF(r.left() + 34 * k + lado / 2, r.top() + 46 * k + lado / 2)
-        p.save()
-        p.translate(c)
-        p.rotate(90 * self._encima)
-        p.drawRoundedRect(QRectF(-lado / 2, -g / 2, lado, g), g / 2, g / 2)
-        p.drawRoundedRect(QRectF(-g / 2, -lado / 2, g, lado), g / 2, g / 2)
-        p.restore()
+        (c, lado), g = self.mas(r), 14 * k
+        if mas:
+            p.save()
+            p.translate(c)
+            p.rotate(90 * self._encima)
+            p.drawRoundedRect(QRectF(-lado / 2, -g / 2, lado, g), g / 2, g / 2)
+            p.drawRoundedRect(QRectF(-g / 2, -lado / 2, g, lado), g / 2, g / 2)
+            p.restore()
         p.setPen(tinta)
         ancho = r.width() - 60 * k
         px = estilo.que_quepa("comprobante", 34 * k, ancho, minimo=9)
@@ -1432,6 +1440,22 @@ class AgendaInterface(QWidget):
 
     def _quitar_filtros(self):
         self._filtrar("todos" if self.filtro != "todos" or not self.buscar.text() else "viene")
+
+    # ---------- de una pestaña a otra ----------
+    def bloques(self):
+        """Los días que se ven y la columna mango, para transformarse en los bloques de otra pantalla (piezas.Telon.transformar)."""
+        t, salen = self.tira, []
+        for i in range(len(t.clientes)):
+            r = t._ahora(i)
+            r = QRectF(QPointF(max(r.left(), 0.0), r.top()), QPointF(min(r.right(), t.width()), r.bottom()))
+            if r.width() > 12:
+                salen.append(Bloque(r.translated(QPointF(t.pos())), estilo.color_evento(t.clientes[i].evento), min(30 * t.k, r.width() / 2)))
+        return salen + [Bloque(self.nuevo.lugar().translated(QPointF(self.nuevo.pos())), estilo.MANGO, 30 * self.nuevo.k)] if salen else []
+
+    def entrar(self):
+        """Los bloques ya son los días: sus dibujos hacen su gesto, uno tras otro."""
+        for j, i in enumerate(self.tira.visibles()):
+            QTimer.singleShot(60 * j, self, lambda k=self.tira.clientes[i].id: self.isVisible() and self.tira.gesto(k))
 
     # ---------- abrir y cerrar un día ----------
     def _pedir_nuevo(self):

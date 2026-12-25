@@ -6,7 +6,9 @@
 // - Si no: el mismo diseño que el instalador de Windows, casi sin texto. Una mancha mango cruza la ventana (es el progreso), el
 //   número gigante cambia de color al tocarla y el programa, los días, los comprobantes y las copias llueven en una carpeta.
 //   Pasos: 1) Comprobantes en Aplicaciones (o en ~/Aplicaciones si no hay permiso), 2) la app en el Dock. Al terminar, «Listo.»,
-//   sale el comprobante de la carpeta, se abre el programa, se cierra y expulsa el disco. Si falla: el motivo y «Cerrar».
+//   sale el comprobante de la carpeta, todo se guarda y el ícono salta sobre ella hasta que el programa ya abrió; entonces se
+//   cierra y expulsa el disco. Si falla: el motivo y «Cerrar».
+// - No descarga nada: el programa completo va en el disco (letras, diseños y lo que necesita para dibujar los comprobantes).
 // - El programa viaja OCULTO en el disco, junto a esta app («.Comprobantes Cinema.app») y no dentro: así esta app pesa poco y
 //   macOS no revisa cientos de MB antes de mostrar la ventana (aparece al instante). Si macOS la abre «trasladada»
 //   (App Translocation: una copia aparte, sin lo que tiene al lado), se busca en el disco montado (/Volumes/Comprobantes…).
@@ -115,6 +117,7 @@ final class Avance: ObservableObject {
     @Published var valor: Double = 0
     @Published var mbHecho: Double = 0
     @Published var mbTotal: Double = 0
+    @Published var abre: Date? = nil               // cuándo se pidió abrir el programa (al terminar)
     var tPaso = Date()
     var tEstado = Date()                           // cuándo terminó (o falló): de ahí sale su animación
 
@@ -209,9 +212,10 @@ struct VistaInstalador: View {
         TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { reloj in
             let t = reloj.date.timeIntervalSince(inicio)
             let te = reloj.date.timeIntervalSince(av.tEstado)
+            let ta: Double = av.abre == nil ? -1.0 : max(0.0, reloj.date.timeIntervalSince(av.abre!))
             ZStack(alignment: .bottomLeading) {
                 Canvas(opaque: false, rendersAsynchronously: false) { ctx, _ in
-                    if av.estado == "listo" { listo(&ctx, te) } else if av.estado == "error" { fallo(&ctx, te) } else { instalando(&ctx, t) }
+                    if av.estado == "listo" { listo(&ctx, te, ta) } else if av.estado == "error" { fallo(&ctx, te) } else { instalando(&ctx, t) }
                 }
                 if av.estado == "error" { textoError.opacity(frena((te - 0.6) / 0.5)) }
             }
@@ -367,19 +371,41 @@ struct VistaInstalador: View {
     }
 
     // ---- listo
-    func listo(_ c: inout GraphicsContext, _ s: Double) {
+    // w: desde que se pidió abrir el programa (-1: todavía no). Todo se guarda, la carpeta se cierra y el ícono salta sobre ella
+    func listo(_ c: inout GraphicsContext, _ s: Double, _ w: Double) {
         c.fill(Path(CGRect(x: 0, y: 0, width: ANCHO, height: ALTO)), with: .color(MANGO))
         let g: Double = 1.0 - exp(-5.0 * s) * cos(8.5 * s)
-        let salta: Double = 0.08 * exp(-7.0 * s) * sin(20.0 * s)
-        carpeta(&c, 0, 1, salta) { k in
-            abanico(&k, 9)
-            guard let r = recibo else { return }
-            let an = 236.0, al = an * Double(r.size.height / max(1, r.size.width))
-            k.drawLayer { h in
-                h.translateBy(x: 4, y: mezcla(-90, -250, g))
-                h.rotate(by: .degrees(4.5 * g))
-                h.addFilter(.shadow(color: TINTA.opacity(0.28), radius: 12, x: 0, y: 6))
-                h.draw(Image(nsImage: r), in: CGRect(x: -an / 2, y: -al / 2, width: an, height: al))
+        let dura: Double = 0.62
+        let hunde: Double = w < 0 ? 0.0 : 420.0 * vaiven(w / 0.36)
+        let cierra: Double = w < 0 ? 0.0 : frena((w - 0.16) / 0.3)
+        let vueltas: Double = w < 0.4 ? 0.0 : (w - 0.4) / dura
+        let f: Double = vueltas - floor(vueltas)
+        let cayo: Double = vueltas < 1.0 ? w - 0.46 : f * dura
+        var salta: Double = 0.08 * exp(-7.0 * s) * sin(20.0 * s)
+        if w >= 0.46 { salta = 0.05 * exp(-9.0 * cayo) * cos(22.0 * cayo) }
+        carpeta(&c, 0, 1.0 - cierra, salta) { k in
+            if w >= 0.4 {
+                let primero: Bool = vueltas < 0.5                         // (el primer salto es desde adentro)
+                let piso: Double = primero ? -110.0 : -236.0
+                let alto: Double = primero ? 246.0 : 120.0
+                let lado: Double = Int(vueltas) % 2 == 0 ? 14.0 : -14.0
+                let y: Double = piso - alto * 4.0 * f * (1.0 - f)
+                let giro: Double = lado * sin(Double.pi * f)
+                cosa(&k, 0, 0, y, giro, 0.92, 0)
+            }
+            guard hunde < 420.0 else { return }
+            k.drawLayer { m in
+                m.clip(to: Path(CGRect(x: -900, y: -900, width: 1800, height: 890)))      // (que no salga por debajo)
+                m.translateBy(x: 0, y: hunde)
+                abanico(&m, 9)
+                guard let r = recibo else { return }
+                let an = 236.0, al = an * Double(r.size.height / max(1, r.size.width))
+                m.drawLayer { h in
+                    h.translateBy(x: 4, y: mezcla(-90, -250, g))
+                    h.rotate(by: .degrees(4.5 * g))
+                    h.addFilter(.shadow(color: TINTA.opacity(0.28), radius: 12, x: 0, y: 6))
+                    h.draw(Image(nsImage: r), in: CGRect(x: -an / 2, y: -al / 2, width: an, height: al))
+                }
             }
         }
         for i in 0..<26 {                                   // y saltan las piezas
@@ -427,6 +453,9 @@ final class Instalador: NSObject, NSApplicationDelegate {
     var reloj: Timer?
     var antes = Date()
     var terminado = false
+    var programa: NSRunningApplication?   // el que se abrió al terminar
+    var pedido = false                    // macOS ya contestó si lo abrió
+    var saliendo = false
     var copiando = ""                 // «….app.nuevo» mientras se copia (se borra si se cierra a medias)
     var demo: [(Double, String, String)] = []
     var tDemo = Date()
@@ -549,14 +578,28 @@ final class Instalador: NSObject, NSApplicationDelegate {
         if av.estado == "listo" && !terminado && !esDemo {
             terminado = true
             // un momento para ver «Listo.» y se abre Comprobantes; el instalador se cierra y el disco se expulsa
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.abrirYSalir() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.abrirPrograma() }
+        }
+        if esDemo && av.estado == "listo" && av.abre == nil && ahora.timeIntervalSince(av.tEstado) > 2.2 { av.abre = ahora }
+        if terminado && !saliendo, let desde = av.abre {          // se queda, con el ícono saltando, hasta que el programa ya abrió
+            let k = ahora.timeIntervalSince(desde)
+            let abrio = programa?.isFinishedLaunching ?? false, murio = programa?.isTerminated ?? false
+            if (k > 1.1 && pedido && (programa == nil || abrio || murio)) || k > 25 { salir() }
         }
     }
 
-    func abrirYSalir() {
-        if let app = appInstalada() { abrir(app) }
+    func abrirPrograma() {
+        guard let app = appInstalada() else { salir(); return }
+        av.abre = Date()
+        NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: app), configuration: NSWorkspace.OpenConfiguration()) { corre, _ in
+            DispatchQueue.main.async { self.programa = corre; self.pedido = true }
+        }
+    }
+
+    func salir() {
+        saliendo = true
         expulsarDisco()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { NSApp.terminate(nil) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { NSApp.terminate(nil) }
     }
 
     // el disco del que vino, cuando este instalador ya se cerró (un proceso aparte que espera; si sigue ocupado, insiste y

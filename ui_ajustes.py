@@ -5,7 +5,7 @@ import sqlite3
 from datetime import date, datetime
 from pathlib import Path
 
-from PySide6.QtCore import QEasingCurve, QPointF, QRectF, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QRectF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QFontMetricsF, QPainter
 from PySide6.QtWidgets import QFileDialog, QWidget
 from qfluentwidgets import SmoothScrollArea, Theme, isDarkTheme, setTheme
@@ -20,6 +20,7 @@ from controles import Deslizador, Interruptor, Opciones, Trio
 from dibujos import dibujar
 from frase import HuecoMonto
 from piezas import Boton
+from vuelo import Bloque
 from ui_agenda import escala
 from ui_comun import CTRL, abrir, aviso
 from ui_paquetes import Titular
@@ -199,13 +200,14 @@ class _Cuadro(QWidget):
         if self.acomodar is not None:
             self.acomodar(self, w, h, k)
 
+    def fondo(self):
+        """(el azul noche se perdería en el fondo oscuro)"""
+        return estilo.c("sup3") if self.color == estilo.TINTA and isDarkTheme() else QColor(self.color)
+
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
-        k, blanco = self.k, QColor("white")
-        color = QColor(self.color)
-        if self.color == estilo.TINTA and isDarkTheme():
-            color = estilo.c("sup3")            # (el azul noche se perdería en el fondo oscuro)
+        k, blanco, color = self.k, QColor("white"), self.fondo()
         r = QRectF(self.rect())
         if self._abajo:
             r.adjust(3, 3, -3, -3)
@@ -483,7 +485,16 @@ class AjustesInterface(QWidget):
         self.tablero.resize(w, round(len(filas) * alto_fila + (len(filas) - 1) * sep + 40 * k))
 
     # ---------- entrar y salir ----------
-    def preparar(self):
+    def bloques(self):
+        """Los cuadros que se ven (ver ui_agenda.AgendaInterface.bloques)."""
+        vista, salen = QRectF(self.scroll.geometry()), []
+        for c in self.cuadros:
+            r = QRectF(c.rect()).translated(QPointF(c.mapTo(self, QPoint(0, 0)))).intersected(vista)
+            if r.height() > 12:
+                salen.append(Bloque(r, c.fondo(), min(28 * c.k, r.height() / 2)))
+        return salen
+
+    def preparar(self, con_bloques=False):
         """Antes de llegar: sin sus dibujos, que saltan uno tras otro al entrar."""
         while self.armar_un_paso():     # lo que falte de la página, de una vez
             pass
