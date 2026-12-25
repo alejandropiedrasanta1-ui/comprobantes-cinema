@@ -41,6 +41,7 @@ class _Lienzo(QWidget):
         self._entrada = 1.0    # 0 → 1: la primera imagen sube y aparece
         self.banda = None      # 0 → 1: por dónde va la luz mientras se genera (None: no se está generando)
         self._imprimiendo = False
+        self._pasar, self._vieja, self._hacia, self._hoja = 0, None, 1, 1.0      # al cambiar de comprobante (ver Vista.pasar)
         self._foco = self._flash = 0.0      # las esquinas de la cámara que enfocan, y el flash al quedar listo
 
     def vaciar(self):
@@ -63,6 +64,17 @@ class _Lienzo(QWidget):
         m = MARGEN_LIENZO
         tam = pm.deviceIndependentSize().toSize()
         self.resize(tam.width() + 2 * m, tam.height() + 2 * m)
+        if anterior is not None and self._pasar and self.isVisible():
+            self._vieja, self._hacia = anterior, self._pasar
+
+            def hoja(v):
+                self._hoja = v
+                self.update()
+
+            def ya():
+                self._vieja = None
+            estilo.animar(self, "_ani_hoja", 0.0, 1.0, 340, hoja, QEasingCurve.OutQuart, ya)
+        self._pasar = 0
         if anterior is None:
             estilo.animar(self, "_ani_e", 0.0, 1.0, 520, self._paso_e, QEasingCurve.OutQuart)
         else:
@@ -140,6 +152,22 @@ class _Lienzo(QWidget):
         if self._entrada < 1:
             p.setOpacity(self._entrada)
             p.translate(0, 46 * (1 - self._entrada))
+        if self._hoja < 1 and self._vieja is not None and not self.escalando:      # otra hoja: la de antes se va por detrás
+            t, c = self._hoja, r.center()
+            p.save()
+            p.setOpacity(1 - t)
+            p.translate(c + QPointF(-self._hacia * 30 * t, 0))
+            p.rotate(-self._hacia * 1.5 * t)
+            p.scale(1 - 0.08 * t, 1 - 0.08 * t)
+            p.setRenderHint(QPainter.SmoothPixmapTransform)
+            p.drawImage(QRectF(-r.width() / 2, -r.height() / 2, r.width(), r.height()), self._vieja, QRectF(self._vieja.rect()))
+            p.restore()
+            p.setOpacity(min(1.0, t * 3.4))          # (casi enseguida opaca: que no se mezclen los textos)
+            p.translate(c + QPointF(self._hacia * 40 * (1 - t), 0))
+            p.rotate(self._hacia * 2.2 * (1 - t))
+            p.scale(0.92 + 0.08 * t, 0.92 + 0.08 * t)
+            p.translate(-c)
+            p.setRenderHint(QPainter.SmoothPixmapTransform)
         if self._flash > 0:                  # el golpe de la cámara: se encoge un poquito y regresa
             k = 1 - 0.05 * math.sin(math.pi * min(1.0, self._flash * 1.25))
             p.translate(self.width() / 2, self.height() / 2)
@@ -422,6 +450,14 @@ class Vista(QWidget):
         self.hay = True
         self._poner(imagen)
         return True
+
+    def entrar(self):
+        """El comprobante que ya está sube y aparece."""
+        estilo.animar(self.lienzo, "_ani_e", 0.0, 1.0, 380, self.lienzo._paso_e, QEasingCurve.OutQuart)
+
+    def pasar(self, hacia):
+        """La próxima imagen es otro comprobante: entra por ese lado (1: derecha, -1: izquierda) encima del que se ve."""
+        self.lienzo._pasar = hacia
 
     def imprimir(self, si):
         """Mientras se genera el comprobante (ver _Lienzo.imprimir)."""

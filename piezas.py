@@ -1,6 +1,7 @@
 """Piezas de «Cita»: el botón redondeado, la cortina que abre y cierra un día, el menú de arriba, el fundido y la fiesta
 de piezas al terminar un comprobante."""
 import math
+import time
 
 from PySide6.QtCore import QEasingCurve, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFontMetricsF, QPainter, QPainterPath, QPen, QRegion, QTransform
@@ -40,8 +41,10 @@ class Boton(QAbstractButton):
     """Botón redondeado. tipo «mango»: la acción principal; «suave»: las demás; «peligro»: borrar.
     Con un dibujo, los suaves son redondos y su nombre sale al señalarlos (menos con palabra=True); en los otros, el dibujo va
     junto a la palabra.
-    Al cambiar de texto, cambia de ancho deslizándose (medido avisa, para acomodar a los de al lado).
+    Al cambiar de texto, lo de antes sube y lo nuevo llega de abajo, y cambia de ancho deslizándose (medido avisa, para
+    acomodar a los de al lado). asomar(): aparece con un brinquito.
     palomear(): se vuelve una palomita un momento (copiado, abierto…). esperar(): puntos que saltan mientras trabaja.
+    aguardar(): los puntos van en lugar de su dibujo y se puede seguir tocando (algo está pasando en otro lado).
     Si no está listo (poner(listo=False)) se ve apagado pero se puede tocar: así lleva a lo que falta."""
 
     medido = Signal()
@@ -50,10 +53,11 @@ class Boton(QAbstractButton):
         super().__init__(parent)
         self.tipo, self.px, self.sobre_color, self.listo, self.palabra = tipo, px, sobre_color, True, palabra
         self.dibujo, self._palomita, self._fase = dibujo, None, 0.0
-        self._t_espera = None
+        self._t_espera = self._t_aguarda = None
         self._encima = 0.0
         self._onda, self._toque, self._brillo = 1.0, QPointF(), 1.0      # al tocarlo y cuando llama la atención
         self._pasos, self._lleno = None, 0.0      # (hechos, cuántos): en vez del texto se ven puntos que se llenan
+        self._gira, self._antes, self._asoma = 1.0, ("", None), 1.0      # al cambiar lo que dice, y al aparecer
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.TabFocus)
         self.poner(texto)
@@ -61,6 +65,14 @@ class Boton(QAbstractButton):
         self.released.connect(self.update)
 
     def poner(self, texto=None, listo=None, pasos=None, dibujo=None):
+        otro = (texto is not None and texto != self.text()) or (dibujo is not None and dibujo != self.dibujo)
+        if self.isVisible() and not pasos and (otro or self._pasos):
+            self._antes = ("", None) if self._pasos else (self.text(), self.dibujo)
+
+            def gira(v):
+                self._gira = v
+                self.update()
+            estilo.animar(self, "_ani_gira", 0.0, 1.0, 280, gira, QEasingCurve.OutQuart)
         if dibujo is not None and dibujo != self.dibujo:
             self.dibujo = dibujo
             self._crecer()
@@ -82,6 +94,14 @@ class Boton(QAbstractButton):
                 self.setToolTip(texto)
             self.updateGeometry()
             self._crecer()
+
+    def asomar(self, retraso=0):
+        """Aparece creciendo un poquito de más y se asienta. retraso (ms): para que varios lleguen uno tras otro."""
+        def paso(v):
+            t = max(0.0, v) - 1
+            self._asoma = 1 + 2.4 * t ** 3 + 1.4 * t * t
+            self.update()
+        estilo.animar(self, "_ani_asoma", -retraso / 260, 1.0, 260 + retraso, paso, QEasingCurve.Linear)
 
     def _redondo(self):
         return bool(self.dibujo) and self.tipo == "suave" and not self.palabra
@@ -154,6 +174,29 @@ class Boton(QAbstractButton):
         self.setEnabled(not si)
         self.update()
 
+    def aguardar(self, si):
+        """Los tres puntos, chiquitos, en lugar del dibujo."""
+        if si and self._t_aguarda is None:
+            self._palomita = None
+            self._t_aguarda = QTimer(self)
+            self._t_aguarda.timeout.connect(self._saltar)
+            if estilo.ANIMAR:
+                self._t_aguarda.start(33)
+        elif not si and self._t_aguarda is not None:
+            self._t_aguarda.stop()
+            self._t_aguarda.deleteLater()
+            self._t_aguarda = None
+        self.update()
+
+    def _puntos(self, p, r, tinta):
+        p.setPen(Qt.NoPen)
+        p.setBrush(tinta)
+        t = time.monotonic() if estilo.ANIMAR else 0.0
+        for i in range(3):
+            sube = max(0.0, math.sin(t * 6.5 - i * 0.8)) * r.height() * 0.24
+            p.drawEllipse(QPointF(r.center().x() + (i - 1) * r.width() * 0.36, r.center().y() + r.height() * 0.06 - sube),
+                          r.width() * 0.12, r.width() * 0.12)
+
     def _saltar(self):
         self._fase += 0.016
         self.update()
@@ -214,6 +257,14 @@ class Boton(QAbstractButton):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         r = QRectF(self.rect()).adjusted(2, 2, -2, -2)
+        if self._asoma != 1:
+            if self._asoma <= 0:
+                return p.end()
+            k = 0.7 + 0.3 * self._asoma
+            p.setOpacity(min(1.0, self._asoma * 1.5))
+            p.translate(r.center())
+            p.scale(k, k)
+            p.translate(-r.center())
         if self.isDown():
             d = r.height() * 0.02
             r.adjust(d * 2, d, -d * 2, -d)
@@ -246,13 +297,6 @@ class Boton(QAbstractButton):
                               self.px * 0.22, self.px * 0.22)
             p.end()
             return
-        if self._redondo():
-            lado = r.height() * 0.5
-            c = QRectF(r.center().x() - lado / 2, r.center().y() - lado / 2, lado, lado)
-            dibujar(p, "hecho" if self._palomita is not None else self.dibujo, c, tinta,
-                    self._palomita if self._palomita is not None else 1.0, self._encima)
-            p.end()
-            return
         if self._pasos:
             p.setPen(Qt.NoPen)
             for i in range(self._pasos[1]):          # un punto por dato: los que ya están, en mango
@@ -263,20 +307,45 @@ class Boton(QAbstractButton):
                 p.drawEllipse(c, radio, radio)
             p.end()
             return
+        if self._gira < 1:                   # lo de antes se va por arriba y lo nuevo llega de abajo
+            t, base, alto = self._gira, p.opacity(), r.height() * 0.6
+            camino = QPainterPath()
+            camino.addRoundedRect(r, r.height() / 2, r.height() / 2)
+            p.setClipPath(camino)
+            if t < 0.55:
+                p.setOpacity(base * (1 - t / 0.55))
+                self._contenido(p, r.translated(0, -alto * t), tinta, *self._antes)
+            p.setOpacity(base * t)
+            r = r.translated(0, alto * (1 - t))
+        self._contenido(p, r, tinta, self.text(), self.dibujo)
+        p.end()
+
+    def _contenido(self, p, r, tinta, texto, dibujo):
+        """El dibujo y la palabra (o solo el dibujo, en los redondos)."""
+        if self._redondo():
+            lado = r.height() * 0.5
+            c = QRectF(r.center().x() - lado / 2, r.center().y() - lado / 2, lado, lado)
+            dibujar(p, "hecho" if self._palomita is not None else dibujo, c, tinta,
+                    self._palomita if self._palomita is not None else 1.0, self._encima)
+            return
+        r = QRectF(r)
         p.setFont(self._letra())
         p.setPen(tinta)
-        if self.dibujo:
+        if dibujo:
             lado = self.px * 1.05
-            ancho = QFontMetricsF(p.font()).horizontalAdvance(self.text()) + self.px * 1.35
+            ancho = QFontMetricsF(p.font()).horizontalAdvance(texto) + self.px * 1.35
             x = r.center().x() - ancho / 2
-            dibujar(p, "hecho" if self._palomita is not None else self.dibujo, QRectF(x, r.center().y() - lado / 2, lado, lado), tinta,
-                    self._palomita if self._palomita is not None else 1.0, self._encima)
+            c = QRectF(x, r.center().y() - lado / 2, lado, lado)
+            if self._t_aguarda is not None:
+                self._puntos(p, c, tinta)
+            else:
+                dibujar(p, "hecho" if self._palomita is not None else dibujo, c, tinta,
+                        self._palomita if self._palomita is not None else 1.0, self._encima)
             r.setLeft(x + self.px * 1.35)
             p.setPen(tinta)
-            p.drawText(r, Qt.AlignLeft | Qt.AlignVCenter, self.text())
+            p.drawText(r, Qt.AlignLeft | Qt.AlignVCenter, texto)
         else:
-            p.drawText(r, Qt.AlignCenter, self.text())
-        p.end()
+            p.drawText(r, Qt.AlignCenter, texto)
 
     def keyPressEvent(self, e):
         if e.key() in (Qt.Key_Return, Qt.Key_Enter):
@@ -709,12 +778,25 @@ class Aviso(QWidget):
         self._renglones = [m.elidedText(r, Qt.ElideMiddle, self.ANCHO - 90) for r in self._renglones[:4]]
         ancho = max([a, *(m.horizontalAdvance(r) for r in self._renglones)])
         self.resize(math.ceil(min(ancho, self.ANCHO) + 100), 60 + 20 * len(self._renglones))
+        self._sube = 0               # cuánto más arriba, si abajo están los botones de la página
+        self.acomodar()
+
+    def acomodar(self):
+        """A su sitio, sin tapar los botones de la página que se ve (también al cambiar de página o de tamaño)."""
+        ventana, self._sube = self.parentWidget(), 0
+        pagina = ventana.actual() if hasattr(ventana, "actual") else None
+        if hasattr(pagina, "zona_botones"):
+            z = pagina.zona_botones()
+            z.moveTopLeft(pagina.mapTo(ventana, z.topLeft()))
+            mio = QRect((ventana.width() - self.width()) // 2, ventana.height() - self.height() - 26, self.width(), self.height())
+            if z.adjusted(-12, 0, 12, 0).intersects(mio):
+                self._sube = max(0, mio.bottom() - z.top() + 12)
         self._sitio()
 
     def _sitio(self):
         v = self.parentWidget()
-        y = v.height() - self.height() - 26
-        self.move((v.width() - self.width()) // 2, round(y + (1 - self.t) * (self.height() + 40)))
+        y = v.height() - self.height() - 26 - self._sube
+        self.move((v.width() - self.width()) // 2, round(y + (1 - self.t) * (self.height() * 0.4 if self._sube else self.height() + 40)))
 
     def mostrar(self, ms):
         def paso(v):
@@ -746,6 +828,8 @@ class Aviso(QWidget):
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
+        visto = entre(self.t * 2, 0.0, 1.0) if self._sube else 1.0
+        p.setOpacity(visto)
         r = QRectF(self.rect()).adjusted(3, 2, -3, -4)
         w, h = 54 + (r.width() - 54) * self.abre, 54 + (r.height() - 54) * self.abre
         r = QRectF(r.center().x() - w / 2, r.bottom() - h, w, h)
@@ -766,7 +850,7 @@ class Aviso(QWidget):
         if self.abre < 0.05:
             return p.end()
         p.setClipRect(r.adjusted(0, 0, -14, 0))
-        p.setOpacity(self.abre)
+        p.setOpacity(self.abre * visto)
         p.setPen(QColor("white"))
         p.setFont(estilo.chica(16, 600))
         p.drawText(QRectF(r.left() + 60, r.top(), self.width() - 82, 54), Qt.AlignLeft | Qt.AlignVCenter,

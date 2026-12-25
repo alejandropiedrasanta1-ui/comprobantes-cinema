@@ -264,6 +264,7 @@ class NuevoInterface(PaginaFrase):
         self.b_extra.hide()
         self.b_wa = Boton("Enviar", "suave", parent=self, dibujo="whatsapp", palabra=True)
         self.b_wa.clicked.connect(self.whatsapp)
+        self.b_wa.medido.connect(self._alinear)
         self.b_abrir = Boton("Abrir", "suave", parent=self, dibujo="ojo")
         self.b_abrir.clicked.connect(lambda: abrir(self.ultimo))
         self.b_corregir = Boton("Corregir", "suave", parent=self, dibujo="lapiz")
@@ -416,6 +417,7 @@ class NuevoInterface(PaginaFrase):
         fundir(self.frase, False, 130)
         self.barras.mover(True)
         self.b_extra.show()
+        self.b_extra.asomar(240)             # (cuando las barras ya subieron)
         self.b_extra.raise_()
         self._visibles()
 
@@ -577,6 +579,7 @@ class NuevoInterface(PaginaFrase):
 
     def limpiar(self):
         self._t_cerrar.stop()
+        self._ya_no_aguarda()
         self.ultimo = self.cliente_id = self._mitad_ultimo = None
         self.extras = []
         self.paquete = None
@@ -714,7 +717,7 @@ class NuevoInterface(PaginaFrase):
         self._poner_boton()
         self._visibles()
         self.titulo_cambiado.emit()
-        self.despues(260, self.festejado.setFocus)
+        self.despues(200, self.festejado.setFocus)
 
     def whatsapp(self):
         if not self.ultimo:
@@ -730,5 +733,4 @@ class NuevoInterface(PaginaFrase):
             self.enviado = True
             self.boton.poner("Agenda", dibujo="agenda")
             self._visibles()
-            self.b_wa.palomear()
 

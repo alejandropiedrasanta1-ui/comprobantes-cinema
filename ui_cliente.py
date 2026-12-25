@@ -7,8 +7,8 @@ from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFontMetricsF, QImageReader, QPainter
+from PySide6.QtCore import QEasingCurve, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFontMetricsF, QImageReader, QPainter, QPainterPath
 from PySide6.QtWidgets import QWidget
 
 import enviar
@@ -30,11 +30,37 @@ class _Pagos(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.textos, self.actual, self.px, self._zonas, self._encima = [], 0, 20, [], -1
+        self.textos, self._actual, self.px, self._zonas, self._encima = [], 0, 20, [], -1
+        self._marca = QRectF()                   # la pastilla blanca: se estira hasta la que se elige
         self.setMouseTracking(True)
 
+    @property
+    def actual(self):
+        return self._actual
+
+    @actual.setter
+    def actual(self, i):
+        if i == self._actual:
+            return
+        self._actual = i
+        if not 0 <= i < len(self._zonas):
+            return
+        a, b = QRectF(self._marca), self._zonas[i]
+        if not self.isVisible() or a.isEmpty() or a.top() != b.top():      # (de un renglón a otro no se estira: cambia)
+            self._marca = QRectF(b)
+            return self.update()
+        derecha = b.center().x() > a.center().x()
+
+        def paso(v):                             # la orilla de adelante llega antes que la de atrás
+            pronto, tarde = 1 - (1 - v) ** 4, 1 - (1 - max(0.0, v - 0.18) / 0.82) ** 3
+            izq, der = (tarde, pronto) if derecha else (pronto, tarde)
+            x0, x1 = a.left() + (b.left() - a.left()) * izq, a.right() + (b.right() - a.right()) * der
+            self._marca = QRectF(x0, b.top(), x1 - x0, b.height())
+            self.update()
+        estilo.animar(self, "_ani_marca", 0.0, 1.0, 340, paso, QEasingCurve.Linear)
+
     def poner(self, textos, actual):
-        self.textos, self.actual = textos, actual
+        self.textos, self._actual = textos, actual
         self.medir(self.px, self.width())
 
     def medir(self, px, ancho):
@@ -47,6 +73,9 @@ class _Pagos(QWidget):
                 x, y = 0.0, y + alto + px * 0.5
             self._zonas.append(QRectF(x, y, min(w, ancho), alto))
             x += w + px * 0.5
+        if getattr(self, "_ani_marca", None) is not None:
+            self._ani_marca.stop()
+        self._marca = QRectF(self._zonas[self._actual]) if 0 <= self._actual < len(self._zonas) else QRectF()
         self.update()
         return y + alto if self.textos else 0.0
 
@@ -72,13 +101,22 @@ class _Pagos(QWidget):
         p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
         p.setFont(estilo.chica(self.px, 500))
         m = QFontMetricsF(p.font())
-        for i, (t, r) in enumerate(zip(self.textos, self._zonas)):
-            si = i == self.actual
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(255, 255, 255, 255 if si else 62 if i == self._encima else 36))
+        def textos(color):
+            p.setPen(QColor(color))
+            for t, r in zip(self.textos, self._zonas):
+                p.drawText(r, Qt.AlignCenter, m.elidedText(t, Qt.ElideRight, r.width() - self.px))
+        p.setPen(Qt.NoPen)
+        for i, r in enumerate(self._zonas):
+            p.setBrush(QColor(255, 255, 255, 62 if i == self._encima else 36))
             p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
-            p.setPen(QColor(self.parent().color) if si else QColor("white"))
-            p.drawText(r, Qt.AlignCenter, m.elidedText(t, Qt.ElideRight, r.width() - self.px))
+        textos("white")
+        if not self._marca.isEmpty():            # y lo que la blanca va tapando, del color de la página
+            r = self._marca
+            camino = QPainterPath()
+            camino.addRoundedRect(r, r.height() / 2, r.height() / 2)
+            p.fillPath(camino, QColor("white"))
+            p.setClipPath(camino)
+            textos(self.parent().color)
         p.end()
 
 
@@ -107,6 +145,7 @@ class ClienteInterface(PaginaFrase):
         self.b_copiar.clicked.connect(self._copiar)
         self.b_wa = Boton("Enviar", "suave", parent=self, dibujo="whatsapp", palabra=True)
         self.b_wa.clicked.connect(self._whatsapp)
+        self.b_wa.medido.connect(self._alinear)
         self.b_abrir = Boton("Abrir", "suave", parent=self, dibujo="ojo")
         self.b_abrir.clicked.connect(self._abrir)
         self.b_borrar = Boton("Borrar", "suave", parent=self, dibujo="basura")
@@ -137,6 +176,7 @@ class ClienteInterface(PaginaFrase):
         """El día de ese cliente, listo para cobrar (si debe) o con su último comprobante (si ya pagó)."""
         self.cliente = c
         self.ultimo = self._mitad = None
+        self._ya_no_aguarda()
         self.viendo = False
         self._borrando = False
         self._t_borrar.stop()
@@ -270,6 +310,13 @@ class ClienteInterface(PaginaFrase):
         return ([self.b_wa] if puede and debe else []) + ([self.b_copiar] if con_imagen and (debe or puede) else []) + \
             ([self.b_abrir] if con_imagen else []) + [self.b_borrar]
 
+    def _sale_de(self, b):
+        return {self.b_si: self.b_borrar, self.b_borrar: self.b_si}.get(b)      # el bote se vuelve «¿Borrar?», y al revés
+
+    def zona_botones(self):
+        z = super().zona_botones()
+        return z.united(self.pagos.geometry()) if self.pagos.isVisible() else z
+
     def _visibles(self):
         super()._visibles()
         if hasattr(self, "pagos"):
@@ -285,6 +332,7 @@ class ClienteInterface(PaginaFrase):
 
     # ================= Qué comprobante se ve =================
     def _ver_pago(self, i):
+        self.vista.pasar(1 if i > self.pagos.actual else -1)      # (la hoja entra por el lado de su pastilla)
         i -= self._con_nuevo
         self.elegido = None if i < 0 else i
         self.pagos.actual = i + self._con_nuevo
@@ -366,6 +414,7 @@ class ClienteInterface(PaginaFrase):
             return
         if self.elegido is not None:            # escribió algo del pago nuevo: se vuelve a ver ese
             self.elegido = None
+            self.vista.pasar(-1)
             self.pagos.actual = 0
             self.pagos.update()
         self._poner_boton()
@@ -491,10 +540,6 @@ class ClienteInterface(PaginaFrase):
             self.enviado = True
             self.boton.poner("Agenda", dibujo="agenda")
             self._visibles()
-        elif self.cliente.saldo <= 0:                # (ahí «Enviar» es el botón grande)
-            self.boton.poner("Listo", dibujo="hecho")
-            QTimer.singleShot(1500, self, self._poner_boton)
-        self.b_wa.palomear()
 
     def eliminar(self):
         self._confirmar(True)

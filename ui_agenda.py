@@ -1373,7 +1373,10 @@ class AgendaInterface(QWidget):
         cambia = [c.id for c in lista] != antes
         estaban = self.tira.donde_estan() if cambia and mover and self.isVisible() and not getattr(self, "_congelado", False) else None
         self.tira.poner(list(lista))
-        self.b_todos.setVisible(bool(self._todos) and not lista)
+        nadie = bool(self._todos) and not lista
+        if nadie and self.b_todos.isHidden():
+            self.b_todos.asomar(260)         # (después de que se vayan los días)
+        self.b_todos.setVisible(nadie)
         self._acomodar()
         if texto and cambia:
             self.tira.desde(0)

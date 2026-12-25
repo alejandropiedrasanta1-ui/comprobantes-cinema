@@ -41,7 +41,7 @@ import reservas
 import respaldo
 import rutas
 from paneles import cerrar_paneles
-from piezas import Menu, Telon
+from piezas import Aviso, Menu, Telon
 from ui_agenda import AgendaInterface, actores
 from ui_ajustes import AjustesInterface, aplicar_tema
 from ui_cliente import ClienteInterface
@@ -128,6 +128,11 @@ class Ventana(MSFluentWindow):
     def switchTo(self, pagina):
         self.stackedWidget.setCurrentWidget(pagina, popOut=False)
         self._poner_menu()
+        self._acomodar_avisos()
+
+    def _acomodar_avisos(self):
+        for a in self.findChildren(Aviso):
+            a.acomodar()
 
     def _poner_menu(self, p=None):
         """El menú y los botones de la ventana, según el color de la pantalla (o de la que está por llegar)."""
@@ -333,6 +338,7 @@ class Ventana(MSFluentWindow):
         super().resizeEvent(e)
         if hasattr(self, "telon") and self.telon.isVisible():
             self.telon.setGeometry(self.rect())
+        self._acomodar_avisos()
 
     def systemTitleBarRect(self, size):
         """(Mac) Los botones rojo, amarillo y verde van a la izquierda, a la altura del menú (la librería los pone a la derecha)."""

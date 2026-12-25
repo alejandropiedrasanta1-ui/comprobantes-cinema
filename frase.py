@@ -567,13 +567,14 @@ class Frase(QWidget):
             self._entrando = {}
         self.acomodar()
 
-    def entrar(self, desde=0):
-        """Los renglones suben uno tras otro (al abrir la página). desde: los anteriores ya están en su sitio."""
-        self._entran([i for i in range(desde, len(self.lineas)) if self.se_ve(i)])
+    def entrar(self, desde=0, cada=0.2):
+        """Los renglones suben uno tras otro (al abrir la página). desde: los anteriores ya están en su sitio. cada: cuánto
+        espera cada uno al anterior."""
+        self._entran([i for i in range(desde, len(self.lineas)) if self.se_ve(i)], cada)
         for i, linea in enumerate(self.lineas[desde:]):
             for x in linea:
                 if hasattr(x, "saltar"):               # y sus dibujos saltan a su lugar, uno tras otro
-                    x.saltar(620, 60 * i)
+                    x.saltar(620, round(300 * cada) * i)
 
     def palabras(self, fila):
         """[(palabra, su punto en la página)] de lo escrito en blanco en ese renglón."""
@@ -590,8 +591,8 @@ class Frase(QWidget):
             self.update()
         estilo.animar(self, "_ani_luz", 0.0, 1.0, 1500, paso, QEasingCurve.InOutSine)
 
-    def _entran(self, filas):
-        retraso = {f: i * 0.2 for i, f in enumerate(filas)}
+    def _entran(self, filas, cada=0.2):
+        retraso = {f: i * cada for i, f in enumerate(filas)}
         self._entrando = dict.fromkeys(retraso, 0.0)
         largo = 1.0 + max(retraso.values(), default=0)
 

@@ -560,6 +560,7 @@ class AjustesInterface(QWidget):
             self.c_reservas.mover("on", si)
         if self.b_abrir_reservas.isHidden() != (abierto or programa is None):
             self.b_abrir_reservas.setVisible(not abierto and programa is not None)
+            self.b_abrir_reservas.asomar()
             self._con_reservas(self.c_reservas, self.c_reservas.width(), self.c_reservas.height(), self.c_reservas.k)
         self.b_resync.setEnabled(si and self._hilo_resync is None)
 
@@ -662,6 +663,8 @@ class AjustesInterface(QWidget):
         self.c_copias.setToolTip((f"{c}\n\n" if c else "") + (
             "Están en el mismo disco que el programa. En otro, quedas a salvo si este falla" if junto else
             "Cada comprobante y tus clientes se copian solos" if c else "Elige dónde guardar una copia de todo"))
+        if c and self.b_respaldo_quitar.isHidden():
+            self.b_respaldo_quitar.asomar(80)
         self.b_respaldo_quitar.setVisible(bool(c))
         self.b_respaldo.poner("Cambiar carpeta" if c else "Elegir carpeta")
         self._con_botones(self.c_copias, self.c_copias.width(), self.c_copias.height(), self.c_copias.k)

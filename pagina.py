@@ -6,7 +6,7 @@ import sys
 import traceback
 from pathlib import Path
 
-from PySide6.QtCore import QCoreApplication, QEasingCurve, QPoint, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QCoreApplication, QEasingCurve, QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QFontMetricsF, QPainter, QPen, QPixmap, QRegion
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -34,16 +34,47 @@ class _Listo(QWidget):
         self.k, self.t, self._bota = 1.0, 1.0, 1.0
         self.falta, self.parte, self.hoja = 0, 1.0, None
         self.espera, self.m = False, 0.0         # espera: la hoja aguarda a que se toque «Enviar»; m: 0 a 1, al mandarla
+        self.como, self._sello, self._fase = "puesto", 1.0, 0.0      # el sello: «abriendo» el chat, «puesto» o «falta» la imagen
+        self._reloj = QTimer(self)
+        self._reloj.setInterval(33)
+        self._reloj.timeout.connect(self._latir)
 
     def poner(self, falta=0, parte=1.0, hoja=None, espera=False):
         """falta: lo que queda debiendo; parte: cuánto se ha pagado (0 a 1); hoja: el comprobante, en chiquito."""
         self.falta, self.parte, self.hoja = falta, parte, hoja
         self.espera, self.m = espera, 0.0
+        self.quedo("puesto")
         self.setToolTip("" if espera else "Ya está copiado")
         self.update()
 
+    def quedo(self, como):
+        """El sello del globo: tres puntos mientras se abre el chat; una palomita si la imagen quedó puesta, o un aviso."""
+        if como == self.como:
+            return
+        self.como = como
+        self._reloj.start() if como == "abriendo" and estilo.ANIMAR and self.isVisible() else self._reloj.stop()
+        self.setToolTip("Falta pegar la imagen en el chat" if como == "falta" else "")
+
+        def paso(v):
+            self._sello = v
+            self.update()
+        estilo.animar(self, "_ani_sello", 0.0, 1.0, 420, paso, QEasingCurve.Linear)
+
+    def _latir(self):
+        self._fase += 0.033
+        self.update()
+
+    def hideEvent(self, e):
+        self._reloj.stop()
+        super().hideEvent(e)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if self.como == "abriendo" and estilo.ANIMAR:
+            self._reloj.start()
+
     def mandar(self, al_terminar=None):
-        """La hoja entra al globo, que da un brinco y se palomea."""
+        """La hoja entra al globo, que da un brinco y se sella."""
         def paso(v):
             self.m = v
             self.update()
@@ -53,7 +84,7 @@ class _Listo(QWidget):
         def paso(v):
             self.t = v
             self.update()
-        estilo.animar(self, "_ani", 0.0, 1.0, 1700, paso, QEasingCurve.Linear)
+        estilo.animar(self, "_ani", 0.03, 1.0, 1650, paso, QEasingCurve.Linear)      # (la «L» ya viene subiendo)
 
     def gesto(self):
         """El punto da un bote (y la hoja que espera se mece)."""
@@ -136,14 +167,21 @@ class _Listo(QWidget):
             p.drawPixmap(QRectF(-w / 2, -h / 2, w, h), self.hoja, QRectF(self.hoja.rect()))
             p.restore()
         if golpe > 0:                        # el sello de que ya está
-            s = lado * 0.44 * (1 + 0.35 * math.sin(math.pi * golpe)) * min(1.0, golpe * 3)
+            s = lado * 0.44 * (1 + 0.35 * math.sin(math.pi * golpe) + 0.25 * math.sin(math.pi * self._sello)) * min(1.0, golpe * 3)
             c = QPointF(globo.right() - lado * 0.06, globo.bottom() - lado * 0.1)
             p.setOpacity(1.0)
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(estilo.MANGO))
             p.drawEllipse(c, s / 2, s / 2)
-            dibujar(p, "hecho", QRectF(c.x() - s * 0.29, c.y() - s * 0.29, s * 0.58, s * 0.58), estilo.TINTA,
-                    golpe if self.espera else entre((self.t - 0.62) / 0.22, 0.0, 1.0))
+            if self.como == "abriendo":
+                p.setBrush(QColor(estilo.TINTA))
+                for i in range(3):
+                    sube = max(0.0, math.sin(self._fase * 6.5 - i * 0.8)) * s * 0.14
+                    p.drawEllipse(QPointF(c.x() + (i - 1) * s * 0.23, c.y() + s * 0.04 - sube), s * 0.075, s * 0.075)
+            else:
+                t = golpe if self.espera else entre((self.t - 0.62) / 0.22, 0.0, 1.0)
+                dibujar(p, "aviso" if self.como == "falta" else "hecho", QRectF(c.x() - s * 0.29, c.y() - s * 0.29, s * 0.58, s * 0.58),
+                        estilo.TINTA, min(t, self._sello))
         # cuánto falta: el anillo y la cantidad
         a = entre((self.t - 0.62) / 0.3, 0.0, 1.0)
         if self.falta > 0 and a > 0:
@@ -261,11 +299,13 @@ class PaginaFrase(QWidget):
         self.b_agenda.clicked.connect(self.volver)
         self.b_agenda.hide()
         self.enviado, self._mandando = False, False      # el comprobante de «Listo.» / recién se tocó «Enviar»
+        self._aguarda = None             # el botón que espera a que se abra el chat
         self.generando = False           # desde que se toca el botón hasta que quedó guardado (o falló)
         self._fecha_activa = None
         self._marca_t, self.sin_marca = 1.0, False      # el dibujo enorme del fondo: 0 abajo, 1 en su sitio
         self.vida = Vida(self, self._quienes)
         self.secundarios = []            # los botones suaves que se ven ahora
+        self._corre, self._corrido, self._quieta = {}, 0.0, False      # los botones que van deslizándose a su nuevo lugar
         self.ayuda = ""
         QApplication.instance().focusChanged.connect(self._foco)
 
@@ -392,7 +432,9 @@ class PaginaFrase(QWidget):
                 if self.x0 > margen else W - margen * 0.9 - ancho_c
             y = (H - alto_c) / 2 + 8
         self.vista.setGeometry(round(x) - m, round(y) - m, round(ancho_c) + 2 * m, round(alto_c) + 2 * m)
+        self._quieta = True              # (al cambiar de tamaño, todo a su lugar sin deslizarse)
         self._visibles()
+        self._quieta = False
 
     def _poner_frase(self, px):
         self.frase.px_max = px
@@ -404,6 +446,7 @@ class PaginaFrase(QWidget):
 
     def _visibles(self):
         """Qué se ve según el estado y el ancho, y los botones en fila."""
+        antes = {b: b.x() for b in self._fila() if b.isVisible()}
         solo_vista = self.angosta and self.viendo
         self.vista.setVisible(not self.angosta or self.viendo)
         if self.angosta:
@@ -417,20 +460,60 @@ class PaginaFrase(QWidget):
         for b in self._todos_secundarios():
             b.setVisible(b in self.secundarios)
         self._alinear()
+        self._deslizar(antes)
         self.update()
+
+    def _fila(self):
+        solo_vista = self.angosta and self.viendo
+        return [self.boton] + ([self.b_ver] if self.angosta and self.estado != "paquetes" else []) + \
+            ([self.b_cal] if self._fecha_activa is not None and self.estado == "frase" and not solo_vista else []) + self.secundarios
+
+    def zona_botones(self):
+        """Dónde están los botones: ahí no se pone ningún aviso."""
+        z = QRect()
+        for b in self._fila():
+            if b.isVisible():
+                z = z.united(b.geometry())
+        return z.translated(0, -round((1 - self._subido) * 90 * self.k))      # (donde van a quedar, si vienen subiendo)
 
     def _alinear(self):
         """Los botones, uno junto al otro."""
         if not hasattr(self, "secundarios"):
             return
-        solo_vista = self.angosta and self.viendo
         x, baja = self.x0, (1 - self._subido) * 90 * self.k
-        fila = [self.boton] + ([self.b_ver] if self.angosta and self.estado != "paquetes" else []) + \
-               ([self.b_cal] if self._fecha_activa is not None and self.estado == "frase" and not solo_vista else []) + \
-            self.secundarios
-        for b in fila:
-            b.move(round(x), round(self.y_botones + (self.boton.height() - b.height()) / 2 + baja))
+        for b in self._fila():
+            b.move(round(x + self._corre.get(b, 0) * self._corrido),
+                   round(self.y_botones + (self.boton.height() - b.height()) / 2 + baja))
             x += b.width() + 14 * self.k
+
+    def _deslizar(self, antes):
+        """Los que ya estaban se corren a su nuevo lugar y los nuevos se asoman uno tras otro. antes: {botón: su x}."""
+        fila = self._fila()
+        if self._quieta or not self.isVisible() or self._subido < 1:
+            self._corre = {}
+            return self._alinear()
+        corre = {b: antes[b] - b.x() for b in fila if b in antes and b is not self.boton}
+        nuevos = [b for b in fila if b not in antes and b.isVisible()]
+        espera = 70 if any(abs(d) > 1 for d in corre.values()) else 0      # (primero se corren los demás: que no se encimen)
+        for i, b in enumerate(nuevos):
+            de = self._sale_de(b)
+            if de in antes:
+                corre[b] = antes[de] - b.x()
+            b.asomar(35 * i + (0 if de in antes else espera))
+        corre = {b: d for b, d in corre.items() if abs(d) > 1}
+        if not corre:
+            return
+        # (lo que ya venía deslizándose sigue desde donde va)
+        self._corre = {b: d + self._corre.get(b, 0) * self._corrido if b in antes else d for b, d in corre.items()}
+
+        def paso(v):
+            self._corrido = v
+            self._alinear()
+        estilo.animar(self, "_ani_fila", 1.0, 0.0, 280, paso, QEasingCurve.OutQuart, lambda: self._corre.clear())
+
+    def _sale_de(self, b):
+        """El botón de donde nace ese (o None: aparece en su sitio)."""
+        return None
 
     def entrar(self, desde=0):
         """Al abrirse la página: los renglones (desde ese), sus dibujos y los botones van llegando uno tras otro."""
@@ -457,22 +540,32 @@ class PaginaFrase(QWidget):
 
     # ---------- estados ----------
     def ver_comprobante(self, si):
-        self.viendo = si
+        cambia, self.viendo = si != self.viendo, si
         self._visibles()
+        if cambia and si:
+            self.vista.entrar()
+        elif cambia and self.estado == "frase":
+            self.frase.entrar(cada=0.05)
 
     def poner_estado(self, estado, animar=True):
-        """Pasa de la frase a «Listo.» (o al revés) con un fundido corto."""
+        """Pasa de la frase a «Listo.» (o al revés): lo que estaba se va rápido y lo nuevo llega por partes."""
         if estado == self.estado:
             return self._visibles()
         self.estado = estado
         entra, sale = (self.listo, self.frase) if estado == "listo" else (self.frase, self.listo)
-        ms = 170 if animar and self.isVisible() else 0
-        fundir(sale, False, ms, lambda: self.estado == estado and not (self.angosta and self.viendo)
-               and fundir(entra, True, ms + 60 if ms else 0))
+        ms = 90 if animar and self.isVisible() else 0
+
+        def llega():
+            if self.estado == estado and not (self.angosta and self.viendo):
+                fundir(entra, True, ms)
+                if ms and estado == "listo":
+                    self.listo.entrar()
+                elif ms:
+                    self.frase.entrar(cada=0.06)     # (se vuelve a corregir algo: todo a la vista enseguida)
+        fundir(sale, False, ms, llega)
         self._visibles()
         if estado == "listo" and ms:
             self.vista.disparar()
-            self.listo.entrar()
             r = self.vista.geometry() if self.vista.isVisible() else self.r_texto
             self.fiesta.lanzar(QPointF(r.center()), max(0.55, self.k), ["white", estilo.MANGO, SUAVES[self.color], estilo.TINTA])
 
@@ -581,15 +674,24 @@ class PaginaFrase(QWidget):
         self.vida.callar(3.0)
 
         def salir():
+            self._ya_no_aguarda()
             enviar.mandar(num, texto, ruta, mitad, self._como_quedo)
             if al_salir:
                 al_salir()
+            b = self.b_wa if self.b_wa.isVisible() else self.boton
+            if ruta and sys.platform == "win32":
+                self._aguarda = b
+                b.aguardar(True)
+            else:
+                b.palomear()
             QTimer.singleShot(450, self, self._ya_salio)       # (un doble clic no toca también lo que aparece ahí)
         antes = salir
         if ruta and sys.platform != "win32":                   # aquí no se puede pegar solo: se dice antes de irse
             aviso(self, "info", "Pégalo en el chat con ⌘V", "", 12000)
             antes = lambda: QTimer.singleShot(1300, self, salir)
         if self.estado == "listo" and self.isVisible():
+            if ruta and sys.platform == "win32":
+                self.listo.quedo("abriendo")
             self.listo.mandar(antes)
         else:
             antes()
@@ -597,7 +699,19 @@ class PaginaFrase(QWidget):
     def _ya_salio(self):
         self._mandando = False
 
+    def _ya_no_aguarda(self):
+        """(al terminar, al mandar otra vez o al pasar a otro cliente)"""
+        b, self._aguarda = self._aguarda, None
+        if b is not None:
+            b.aguardar(False)
+        return b
+
     def _como_quedo(self, como, copiada):
+        b = self._ya_no_aguarda()
+        if b is not None:                # (si no, ya se está en otro cliente)
+            self.listo.quedo("puesto" if como == "puesto" else "falta")
+            if como == "puesto":
+                b.palomear()
         if como == "puesto":
             return
         aviso(self, "warning", "¿Se fue sin la imagen?",
