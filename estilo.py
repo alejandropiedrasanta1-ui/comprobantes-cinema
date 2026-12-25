@@ -1,13 +1,15 @@
 """Sistema de diseño «Cita» (diciembre de 2026): colores, letras, superficies, píldoras e íconos comunes.
 Cada evento tiene su color (verde: boda · rosa: XV años · añil: los demás) y lo que toca hacer es mango.
 Todo se pinta en paintEvent leyendo el tema actual, así cambia al instante con Claro/Oscuro."""
+import math
+import time
+from functools import lru_cache
 from pathlib import Path
 
-import math
 
 from PySide6.QtCore import QEasingCurve, QPointF, QRectF, Qt, QVariantAnimation, Signal
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import QFrame, QSizePolicy, QWidget
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetricsF, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtWidgets import QFrame, QWidget
 from qfluentwidgets import FluentIcon as FIF, isDarkTheme
 
 import rutas
@@ -46,6 +48,7 @@ def cargar_letras():
         _letras_listas = True
 
 
+@lru_cache(maxsize=4096)       # (armar una letra cuesta casi como pintarla, y en cada cuadro se piden las mismas)
 def _fuente(familia, px, peso, espacio):
     f = QFont([familia, "Segoe UI"])
     f.setPixelSize(max(8, round(px)))
@@ -63,6 +66,14 @@ def letra(px, peso=500, espacio=-0.011):
 def chica(px, peso=500):
     """Poppins: textos cortos de apoyo."""
     return _fuente(LETRA_CHICA, px, peso, 0)
+
+
+@lru_cache(maxsize=2048)
+def que_quepa(texto, px, ancho, peso=600, espacio=-0.011, minimo=12):
+    """El tamaño de letra (px o menos) con el que ese texto cabe en ese ancho."""
+    while px > minimo and QFontMetricsF(letra(px, peso, espacio)).horizontalAdvance(texto) > ancho:
+        px -= 1
+    return px
 
 
 def color_evento(evento):
@@ -100,6 +111,23 @@ def mezclar(a, b, t):
 
 
 # ================= Movimiento =================
+SUAVE = QEasingCurve(QEasingCurve.BezierSpline)       # sale con decisión y frena largo: para lo que cruza la pantalla
+SUAVE.addCubicBezierSegment(QPointF(0.3, 0.0), QPointF(0.0, 1.0), QPointF(1.0, 1.0))
+_turno = 0.0
+
+
+def reservar(ms):
+    """Durante estos ms algo grande se mueve: lo pesado (dibujar el comprobante) espera, para que no se trabe."""
+    global _turno
+    if ANIMAR:
+        _turno = max(_turno, time.monotonic() + ms / 1000)
+
+
+def falta_turno():
+    """Cuántos ms faltan para que termine ese movimiento (0: ya)."""
+    return max(0, math.ceil((_turno - time.monotonic()) * 1000))
+
+
 # Animaciones cortas (150-400 ms) con salida suave: dan vida sin hacer esperar. Se pueden apagar en Ajustes.
 ANIMAR = True
 
@@ -155,18 +183,6 @@ def salto(t):
     return 1 + 0.08 * math.sin(math.pi * max(0.0, min(1.0, t)))
 
 
-def fuente_numeros(px, peso=QFont.DemiBold, base=None):
-    """Letra para montos: cifras tabulares (todas del mismo ancho) y peso fuerte."""
-    f = QFont(base) if base else QFont()
-    f.setPixelSize(px)
-    f.setWeight(peso)
-    try:
-        f.setFeature(QFont.Tag("tnum"), 1)
-    except (AttributeError, TypeError):
-        pass
-    return f
-
-
 # ================= Íconos =================
 # Íconos de línea blancos (recursos/iconos/*.png, hechos con Higgsfield); se tiñen al color que haga falta.
 _CARPETA_ICONOS = "recursos/iconos"
@@ -208,36 +224,6 @@ def pixmap_icono(nombre, color, tam=20, dpr=2.0):
 def icono(nombre, color=None, tam=20):
     """QIcon de línea para botones (color por defecto: el del texto del tema)."""
     return QIcon(pixmap_icono(nombre, color or c("texto"), tam))
-
-
-class Icono(QWidget):
-    """Ícono de línea pintado (cambia de color con el tema si no se fija uno)."""
-
-    def __init__(self, nombre, tam=18, color=None, fondo=None, caja=None, parent=None):
-        super().__init__(parent)
-        self.nombre, self.tam, self.color, self.fondo = nombre, tam, color, fondo
-        lado = caja or tam
-        self.setFixedSize(lado, lado)
-
-    def poner(self, nombre=None, color=None):
-        if nombre:
-            self.nombre = nombre
-        if color:
-            self.color = color
-        self.update()
-
-    def paintEvent(self, e):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        if self.fondo:
-            p.setPen(Qt.NoPen)
-            p.setBrush(alfa(self.fondo, 38))
-            p.drawRoundedRect(QRectF(self.rect()), 10, 10)
-        pm = pixmap_icono(self.nombre, self.color or c("texto2"), self.tam, self.devicePixelRatioF() or 2)
-        x = (self.width() - self.tam) / 2
-        y = (self.height() - self.tam) / 2
-        p.drawPixmap(QPointF(x, y), pm)
-        p.end()
 
 
 # ================= Superficies =================
@@ -329,102 +315,6 @@ class Tarjeta(QFrame):
             p.setPen(QPen(alfa(color, int(color.alpha() * anillo)), 1.6))
             p.setBrush(Qt.NoBrush)
             p.drawRoundedRect(r.adjusted(0.6, 0.6, -0.6, -0.6), self.radio, self.radio)
-        p.end()
-
-
-class Pildora(QWidget):
-    """Etiqueta redondeada pintada (estado, conteo, sello). Fondo = color con transparencia.
-    Al cambiar de color (p. ej. «Falta…» → «Listo») hace un pequeño salto y funde los colores."""
-
-    def __init__(self, texto, color=None, solida=False, icono_nombre=None, tam_letra=12, alto=24, parent=None):
-        super().__init__(parent)
-        self.texto, self.color, self.solida, self.icono_nombre = texto, color, solida, icono_nombre
-        self.tam_letra, self.alto = tam_letra, alto
-        self._color_previo = None
-        self._t = 1.0
-        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-        self._medir()
-
-    def _color_actual(self, color):
-        return QColor(color) if color else c("texto2")
-
-    def poner(self, texto=None, color=None):
-        """Cambia el texto y el color (None = gris neutro)."""
-        if color == self.color and (texto is None or texto == self.texto):
-            return   # igual que antes: sin medir ni repintar (se llama en cada tecla)
-        cambia_color = color != self.color
-        if cambia_color:
-            self._color_previo = self._color_actual(self.color)
-            self.color = color
-        if texto is not None:
-            self.texto = texto
-        self._medir()
-        if cambia_color and self.isVisible():
-            animar(self, "_ani", 0.0, 1.0, 320, self._paso)
-        else:
-            self._t = 1.0
-            self.update()
-
-    def _paso(self, v):
-        self._t = v
-        self.update()
-
-    def _fuente(self):
-        f = QFont(self.font())
-        f.setPixelSize(self.tam_letra)
-        f.setWeight(QFont.DemiBold)
-        return f
-
-    def _medir(self):
-        from PySide6.QtGui import QFontMetrics
-        ancho = QFontMetrics(self._fuente()).horizontalAdvance(self.texto) + 20
-        if self.icono_nombre:
-            ancho += self.tam_letra + 5
-        self.setFixedSize(ancho, self.alto)
-
-    def paintEvent(self, e):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        color = self._color_actual(self.color)
-        if self._t < 1.0 and self._color_previo is not None:
-            color = mezclar(self._color_previo, color, self._t)
-            esc = salto(self._t)
-            p.translate(self.width() / 2, self.height() / 2)
-            p.scale(esc, esc)
-            p.translate(-self.width() / 2, -self.height() / 2)
-        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        if self.solida:
-            p.setPen(Qt.NoPen)
-            p.setBrush(color)
-            texto = QColor("white")
-        else:
-            p.setPen(QPen(alfa(color, 70 if isDarkTheme() else 90), 1))
-            p.setBrush(alfa(color, 34 if isDarkTheme() else 30))
-            texto = tinta(color) if self.color else c("texto2")
-        p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
-        x = 10
-        if self.icono_nombre:
-            lado = self.tam_letra + 1
-            p.drawPixmap(QPointF(x, (self.alto - lado) / 2), pixmap_icono(self.icono_nombre, texto, lado))
-            x += lado + 5
-        p.setFont(self._fuente())
-        p.setPen(texto)
-        p.drawText(QRectF(x, 0, self.width() - x - 8, self.alto), Qt.AlignVCenter | Qt.AlignLeft, self.texto)
-        p.end()
-
-
-class Separador(QWidget):
-    def __init__(self, vertical=False, parent=None):
-        super().__init__(parent)
-        self.vertical = vertical
-        if vertical:
-            self.setFixedWidth(1)
-        else:
-            self.setFixedHeight(1)
-
-    def paintEvent(self, e):
-        p = QPainter(self)
-        p.fillRect(self.rect(), c("borde"))
         p.end()
 
 

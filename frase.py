@@ -12,15 +12,15 @@ import math
 import re
 from datetime import date, timedelta
 
-from PySide6.QtCore import QDate, QEasingCurve, QEvent, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFontMetricsF, QImageReader, QPainter, QPalette
+from PySide6.QtCore import QDate, QEasingCurve, QEvent, QPoint, QPointF, QRectF, QSizeF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFontMetricsF, QImageReader, QLinearGradient, QPainter, QPalette
 from PySide6.QtWidgets import QApplication, QFileDialog, QLineEdit, QWidget
-from qfluentwidgets import Flyout, FlyoutAnimationType
-from qfluentwidgets.components.date_time.fast_calendar_view import FastCalendarView
 
 import arrastre
 import estilo
+import registro
 from ui_comun import CTRL, DIAS, MESES, aviso
+from paneles import Calendario
 
 INTERLINEA = 1.36            # alto de renglón, en proporción de la letra
 PAD = 0.13                   # aire a los lados de lo que se escribe, en proporción de la letra
@@ -89,6 +89,8 @@ class Hueco(QLineEdit):
     cambio_ancho = Signal()
     avanzar = Signal()
     aparece = 1.0            # 0 a 1 mientras su renglón entra
+    tinta = "white"          # lo escrito y su raya (sobre mango, azul noche)
+    _dentro = 0.0            # 0: con su raya · 1: la pastilla blanca (al entrar crece desde la raya)
 
     def __init__(self, vacio, parent=None):
         super().__init__(parent)
@@ -133,32 +135,38 @@ class Hueco(QLineEdit):
 
     def _pintar_colores(self):
         pal = self.palette()
-        dentro = self.hasFocus() or self._error
-        pal.setColor(QPalette.Text, self.color if dentro and not self._error else
-                     QColor(estilo.TINTA) if self._error else QColor("white"))
-        pal.setColor(QPalette.PlaceholderText, estilo.alfa(estilo.TINTA if self._error else self.color, 170) if dentro
-                     else QColor(255, 255, 255, 190))
+        t = 1.0 if self._error else self._dentro
+        lleno = QColor(estilo.TINTA) if self._error else self.color
+        pal.setColor(QPalette.Text, estilo.mezclar(self.tinta, lleno, t))
+        pal.setColor(QPalette.PlaceholderText, estilo.mezclar(estilo.alfa(self.tinta, 190), estilo.alfa(lleno, 170), t))
         pal.setColor(QPalette.Base, Qt.transparent)
         pal.setColor(QPalette.Highlight, estilo.alfa(self.color, 38))
         pal.setColor(QPalette.HighlightedText, self.color)
         self.setPalette(pal)
 
+    def _abrir(self, si):
+        def paso(v):
+            self._dentro = v
+            self._pintar_colores()
+            self.update()
+        estilo.animar(self, "_ani_dentro", self._dentro, 1.0 if si else 0.0, 170 if si else 130, paso)
+
     def focusInEvent(self, e):
         super().focusInEvent(e)
-        self._pintar_colores()
+        self._abrir(True)
         self.cambio_ancho.emit()
 
     def focusOutEvent(self, e):
         super().focusOutEvent(e)
-        self._pintar_colores()
+        self._abrir(False)
         self.cambio_ancho.emit()
 
     def paintEvent(self, e):
         p = QPainter(self)
-        p.setOpacity(1.0 if self.hasFocus() else self.aparece)
-        _pintar_hueco(p, QRectF(self.rect()), self.px, self.hasFocus() or self._error, not self.text(), self._error,
+        p.setOpacity(self.aparece)
+        _pintar_hueco(p, QRectF(self.rect()), self.px, 1.0 if self._error else self._dentro, not self.text(), self._error,
                       aire=self.aire)
-        if self.hasFocus():
+        if self.hasFocus() and self.aparece >= 1 and self._dentro >= 1:      # (el cursor, cuando la pastilla ya está)
             p.end()
             return super().paintEvent(e)
         # sin el cursor se pinta aquí: al cambiar de ventana (por la captura en WhatsApp) lo que estaba
@@ -180,16 +188,22 @@ class Hueco(QLineEdit):
 def _pintar_hueco(p, r, px, activo, vacio, error=False, sutil=False, aire=PAD):
     p.setRenderHint(QPainter.Antialiasing)
     p.setPen(Qt.NoPen)
-    if activo:
+    t = float(activo)
+    if t >= 1:
         p.setBrush(QColor(estilo.MANGO if error else "white"))
         p.drawRoundedRect(r, px * 0.19, px * 0.19)
-    else:
-        m = QFontMetricsF(estilo.letra(px))
-        y = (r.height() - m.height()) / 2 + m.ascent() + px * 0.13
-        g = max(1.5, px * (0.04 if sutil else 0.066))
-        p.setBrush(QColor(255, 255, 255, 110 if sutil else 130 if vacio else 235))
-        pad = px * aire
-        p.drawRoundedRect(QRectF(r.left() + pad, y, r.width() - 2 * pad, g), g / 2, g / 2)
+        return
+    m = QFontMetricsF(estilo.letra(px))
+    y = (r.height() - m.height()) / 2 + m.ascent() + px * 0.13
+    g = max(1.5, px * (0.04 if sutil else 0.066))
+    a, pad = 110 if sutil else 130 if vacio else 235, px * aire
+    raya = QRectF(r.left() + pad, y, r.width() - 2 * pad, g)
+    if t > 0:                    # de la raya a la pastilla
+        raya = QRectF(raya.x() + (r.x() - raya.x()) * t, raya.y() + (r.y() - raya.y()) * t,
+                      raya.width() + (r.width() - raya.width()) * t, raya.height() + (r.height() - raya.height()) * t)
+        a, g = a + (255 - a) * t, g + (px * 0.38 - g) * t
+    p.setBrush(QColor(255, 255, 255, round(a)))
+    p.drawRoundedRect(raya, g / 2, g / 2)
 
 
 class HuecoMonto(Hueco):
@@ -334,20 +348,15 @@ class HuecoFecha(Hueco):
             super().keyPressEvent(e)
 
     def calendario(self):
-        """Para quien prefiere elegirlo con el mouse: un calendario chico que se cierra al elegir."""
-        vista = FastCalendarView(self.window())
-        vista.setDate(self.getDate())
-        for nivel in (vista.dayView, vista.monthView, vista.yearView):   # ▲ = adelante y ▼ = atrás
-            nivel.upButton.clicked.disconnect()                           # (la librería lo hace al revés)
-            nivel.downButton.clicked.disconnect()
-            nivel.upButton.clicked.connect(nivel._onScrollDown)
-            nivel.downButton.clicked.connect(nivel._onScrollUp)
-        flyout = Flyout.make(vista, self, self.window(), FlyoutAnimationType.DROP_DOWN)
-
-        def elegida(d):
-            self.setDate(d)
-            flyout.close()
-        vista.dateChanged.connect(elegida)
+        """Para quien prefiere elegirlo con el mouse. Los días que ya tienen evento llevan un punto de su color."""
+        ventana, ocupados = self.window(), {}
+        if not self.pago:
+            try:
+                ocupados = {c.fecha_evento: estilo.color_evento(c.evento) for c in registro.clientes()}
+            except Exception:                # base ocupada un instante: sin los puntos
+                pass
+        desde = QRectF(QPointF(self.mapTo(ventana, QPoint(0, 0))), QSizeF(self.size()))
+        return Calendario(ventana, desde, self.dia(), self._poner, ocupados).abrir()
 
 
 class HuecoOpcion(QWidget):
@@ -426,7 +435,7 @@ class HuecoOpcion(QWidget):
         p.setOpacity(self.aparece)
         dentro = (self.hasFocus() or self.activo or self._error or (self._encima and not self.sutil)) and self.isEnabled()
         r = QRectF(self.rect())
-        _pintar_hueco(p, r, self.px, dentro, not self._texto, self._error, self.sutil and not self._encima)
+        _pintar_hueco(p, r, self.px, 1.0 if dentro else 0.0, not self._texto, self._error, self.sutil and not self._encima)
         tinta = (QColor(estilo.TINTA) if self._error else self.color) if dentro else QColor("white")
         if self.sutil and not dentro and not self._encima:
             tinta = estilo.alfa(tinta, 214)
@@ -442,6 +451,7 @@ class HuecoOpcion(QWidget):
 class HuecoCaptura(HuecoOpcion):
     """La captura del pago. La ventana entera la recibe (arrastrar) y se la entrega con usar()."""
     cambiada = Signal(str)
+    arrastrada = Signal(bool)            # alguien trae una imagen por encima de la ventana (o ya la soltó o se fue)
 
     def __init__(self, parent=None):
         super().__init__("Captura", parent=parent)
@@ -454,7 +464,9 @@ class HuecoCaptura(HuecoOpcion):
 
     def _arrastre(self, encima):
         """La ventana avisa mientras alguien arrastra una imagen por encima."""
-        self.activo = encima
+        if encima != self.activo:
+            self.activo = encima
+            self.arrastrada.emit(encima)
         self.update()
 
     def buscar(self):
@@ -504,6 +516,7 @@ class Frase(QWidget):
         self._pendiente = False
         self.hasta, self.sueltos = None, frozenset()
         self._puestas, self._entrando, self._barras, self._encima = None, {}, {}, -1
+        self._luz = 1.0                      # la luz que recorre los renglones que faltan
         self.setMouseTracking(True)
 
     def poner_color(self, color, suave):
@@ -554,9 +567,28 @@ class Frase(QWidget):
             self._entrando = {}
         self.acomodar()
 
-    def entrar(self):
-        """Los renglones suben uno tras otro (al abrir la página)."""
-        self._entran([i for i in range(len(self.lineas)) if self.se_ve(i)])
+    def entrar(self, desde=0):
+        """Los renglones suben uno tras otro (al abrir la página). desde: los anteriores ya están en su sitio."""
+        self._entran([i for i in range(desde, len(self.lineas)) if self.se_ve(i)])
+        for i, linea in enumerate(self.lineas[desde:]):
+            for x in linea:
+                if hasattr(x, "saltar"):               # y sus dibujos saltan a su lugar, uno tras otro
+                    x.saltar(620, 60 * i)
+
+    def palabras(self, fila):
+        """[(palabra, su punto en la página)] de lo escrito en blanco en ese renglón."""
+        if self._puestas is None:
+            return []
+        puestas, m, alto_r = self._puestas
+        return [(que, QPointF(x, y + (alto_r - m.height()) / 2 + m.ascent()) + QPointF(self.pos()))
+                for tipo, que, x, y, w, f in puestas if tipo == "dato" and f == fila]
+
+    def gesto(self):
+        """Una luz baja por los renglones que faltan: por ahí se sigue."""
+        def paso(t):
+            self._luz = t
+            self.update()
+        estilo.animar(self, "_ani_luz", 0.0, 1.0, 1500, paso, QEasingCurve.InOutSine)
 
     def _entran(self, filas):
         retraso = {f: i * 0.2 for i, f in enumerate(filas)}
@@ -726,8 +758,16 @@ class Frase(QWidget):
         p.setOpacity(1.0)
         p.setRenderHint(QPainter.Antialiasing)
         p.setPen(Qt.NoPen)
-        for i, r in self._barras.items():
-            p.setBrush(QColor(255, 255, 255, 74 if i == self._encima else max(12, 34 - 5 * (i - self.hasta))))
+        for n, (i, r) in enumerate(self._barras.items()):
+            base = 74 if i == self._encima else max(12, 34 - 5 * (i - self.hasta))
+            x = self._luz * 1.9 - n * 0.12              # por dónde va la luz en este renglón (0 a 1)
+            if 0 < self._luz < 1 and -0.3 < x < 1.3:
+                luz = QLinearGradient(r.left(), 0, r.right(), 0)
+                for d, a in ((-0.28, base), (0.0, base + 66), (0.28, base)):
+                    luz.setColorAt(max(0.0, min(1.0, x + d)), QColor(255, 255, 255, a if 0 <= x + d <= 1 or not d else base))
+                p.setBrush(luz)
+            else:
+                p.setBrush(QColor(255, 255, 255, base))
             p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
         p.end()
 

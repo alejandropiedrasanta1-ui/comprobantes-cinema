@@ -7,10 +7,9 @@ import traceback
 from pathlib import Path
 from urllib.parse import quote
 
-from PySide6.QtCore import QMimeData, QSize, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QMimeData, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QImageReader
-from PySide6.QtWidgets import QApplication, QGridLayout, QLayout, QWidget
-from qfluentwidgets import SpinBox
+from PySide6.QtWidgets import QApplication
 
 import motor
 
@@ -143,99 +142,6 @@ class Trabajo(QThread):
         except Exception as e:  # se muestra al usuario
             traceback.print_exc()
             self.fallo.emit(str(e))
-
-
-class Monto(SpinBox):
-    """Campo de quetzales (Q 3,500). Corrige que, con PySide6 6.12, el texto interno del SpinBox
-    de Fluent-Widgets queda de 1 px de ancho y el número no se ve."""
-    ANCHO_BOTONES = 76
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setRange(0, 1_000_000)
-        self.setSingleStep(100)
-        self.setPrefix("Q ")
-        self.setGroupSeparatorShown(True)
-
-    def _ajustar(self):
-        self.lineEdit().setGeometry(0, 0, max(self.width() - self.ANCHO_BOTONES, 20), self.height())
-
-    def resizeEvent(self, e):
-        super().resizeEvent(e)
-        self._ajustar()
-
-    def showEvent(self, e):
-        super().showEvent(e)
-        self._ajustar()
-
-    def changeEvent(self, e):
-        super().changeEvent(e)
-        self._ajustar()
-
-
-class Rejilla(QWidget):
-    """Coloca widgets en columnas que se reacomodan solas según el ancho disponible:
-    en pantallas grandes van lado a lado y en ventanas chicas (MacBook, laptops) pasan a una sola columna."""
-
-    def __init__(self, widgets=(), max_columnas=2, ancho_min=240, espacio=12, parent=None, validas=None,
-                 misma_altura=False):
-        super().__init__(parent)
-        self.max_columnas = max_columnas
-        self.misma_altura = misma_altura     # las tarjetas de una fila se estiran al alto de la más alta
-        self.validas = sorted(validas) if validas else None   # p. ej. (1, 2, 4): nunca 3 + 1 sueltas
-        self.ancho_min = ancho_min
-        self.columnas = 0
-        self.widgets = []
-        self.g = QGridLayout(self)
-        self.g.setContentsMargins(0, 0, 0, 0)
-        self.g.setHorizontalSpacing(espacio)
-        self.g.setVerticalSpacing(espacio)
-        # la rejilla puede quedar más angosta que sus columnas actuales: así se entera de que debe reacomodarse
-        self.g.setSizeConstraint(QLayout.SetNoConstraint)
-        for w in widgets:   # todas juntas y se acomodan una sola vez (no una vez por cada tarjeta)
-            self.widgets.append(w)
-            w.setParent(self)
-        if self.widgets:
-            self._acomodar(forzar=True)
-
-    def agregar(self, w):
-        self.widgets.append(w)
-        w.setParent(self)
-        self._acomodar(forzar=True)
-
-    def _columnas_para(self, ancho):
-        esp = self.g.horizontalSpacing()
-        n = max(1, min(self.max_columnas, (ancho + esp) // (self.ancho_min + esp)))
-        if self.validas:
-            n = max([v for v in self.validas if v <= n] or [1])
-        return n
-
-    def _acomodar(self, forzar=False):
-        cols = self._columnas_para(self.width()) if self.width() > 1 else self.max_columnas
-        if cols == self.columnas and not forzar:
-            return
-        self.columnas = cols
-        for w in self.widgets:
-            self.g.removeWidget(w)
-        for i, w in enumerate(self.widgets):
-            if self.misma_altura:
-                self.g.addWidget(w, i // cols, i % cols)
-            else:
-                self.g.addWidget(w, i // cols, i % cols, Qt.AlignTop)
-        for c in range(self.max_columnas):
-            self.g.setColumnStretch(c, 1 if c < cols else 0)
-        self.updateGeometry()
-
-    def minimumSizeHint(self):
-        ancho = max((w.minimumSizeHint().width() for w in self.widgets), default=0)
-        return QSize(min(ancho, self.ancho_min), self.g.minimumSize().height())
-
-    def sizeHint(self):
-        return self.g.sizeHint()   # una sola consulta: medir la rejilla es lo más caro al abrir
-
-    def resizeEvent(self, e):
-        super().resizeEvent(e)
-        self._acomodar()
 
 
 def servicio_legible(titulo, detalle=""):

@@ -5,9 +5,10 @@ import math
 import time
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 
-from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFontMetricsF, QImageReader, QPainter, QPixmap
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFontMetricsF, QImageReader, QPainter
 from PySide6.QtWidgets import QWidget
 
 import estilo
@@ -15,7 +16,7 @@ import motor
 import puente_reservas
 import registro
 import respaldo
-from dibujos import Dibujo, Medidor, del_evento, mini
+from dibujos import Dibujo, Medidor, del_evento
 from frase import HuecoCaptura, HuecoFecha, HuecoMonto, cuando, dia_corto
 from pagina import PaginaFrase
 from piezas import Boton
@@ -87,7 +88,7 @@ class ClienteInterface(PaginaFrase):
     def __init__(self, cfg, parent=None):
         super().__init__(cfg, self._datos_vista, parent)
         self.setObjectName("cliente")
-        self._borrando = False
+        self._borrando, self.borrado = False, None
         self.d_evento, self.d_dia, self.d_lugar = Dibujo("boda"), Dibujo("dia"), Dibujo("lugar")
         self.d_pago, self.d_captura, self.medidor = Dibujo("pago"), Dibujo("captura"), Medidor()
         self.cliente = None
@@ -129,6 +130,7 @@ class ClienteInterface(PaginaFrase):
             s.connect(self._cambio)
         self.zona.cambiada.connect(lambda _: self.estado == "frase" and self.boton.setFocus())
         self.zona.cambiada.connect(self._poner_foto)
+        self.zona.arrastrada.connect(self.traen_captura)
 
     # ================= Abrir un cliente =================
     def poner(self, c):
@@ -169,6 +171,9 @@ class ClienteInterface(PaginaFrase):
     def cliente_puesto(self):
         return getattr(self, "cliente", None) is not None
 
+    def que_celebra(self):
+        return del_evento(self.cliente.evento) if self.cliente_puesto() else "boda"
+
     def titulo(self):
         c = self.cliente
         return f"{dia_corto(c.fecha_evento)}, {cuando(c.fecha_evento)}" if c else ""
@@ -199,6 +204,21 @@ class ClienteInterface(PaginaFrase):
         c, v = self.cliente, self.monto.value()
         return c.saldo if v == math.ceil(c.saldo) else v
 
+    def partes(self):
+        """Dónde están el nombre, la barra, lo que debe y el dibujo, para que vuelen desde su día (o de regreso)."""
+        c, m = self.cliente, self.medidor
+        o = QPointF(self.frase.pos()) + QPointF(m.pos())
+        falta = math.ceil(max(c.total - c.pagado, 0) - 0.001)
+        barra, punto, hecho = m.plano(falta)
+        lado = min(self.d_evento.width(), self.d_evento.height() * 0.92)
+        d = QPointF(self.frase.pos()) + QPointF(self.d_evento.pos())
+        px = self.frase.px
+        return SimpleNamespace(
+            dia=False, marca=self.marca_fondo(), palabras=[(t, p, px, 500) for t, p in self.frase.palabras(0)],
+            cantidad=(f"Q{falta:,}", punto + o, px, 600) if falta > 0 else None, hecho=hecho.translated(o),
+            barra=(barra.translated(o), min(1.0, c.pagado / c.total) if c.total else 1.0),
+            dibujo=QRectF(d.x(), d.y() + (self.d_evento.height() - lado) / 2, lado, lado))
+
     def _medir_pago(self, animar=True):
         c = self.cliente
         ahora = min(self._pago(), c.saldo) if c.saldo > 0 else 0
@@ -206,7 +226,7 @@ class ClienteInterface(PaginaFrase):
         self.d_pago.poner(saltar=False, f=min(1.0, (c.pagado + ahora) / c.total) if c.total else 1.0)
 
     def _poner_foto(self, ruta=""):
-        self.d_captura.poner(img=mini(QPixmap(ruta)) if ruta else None)
+        self.recibir_foto(self.d_captura, ruta)
 
     def acomodar(self):
         super().acomodar()
@@ -338,6 +358,7 @@ class ClienteInterface(PaginaFrase):
                 self.boton.poner("Cobrar", listo=True, dibujo="destello")
 
     def _cambio(self, *_):
+        self.vida.callar()
         if self.cliente is None or self.cliente.saldo <= 0 or self.estado == "listo":
             return
         if self.elegido is not None:            # escribió algo del pago nuevo: se vuelve a ver ese
@@ -349,11 +370,10 @@ class ClienteInterface(PaginaFrase):
         self._visibles()
         self.vista.cambio()
 
-    def al_abrir(self):
-        self.frase.entrar()
-        self.medidor.entrar()
-        for d in (self.d_evento, self.d_pago, self.d_dia, self.d_lugar, self.d_captura):
-            d.saltar()
+    def al_abrir(self, volando=False):
+        """volando: el nombre, la barra y su dibujo ya llegaron desde su día."""
+        self.entrar(2 if volando else 0)
+        self.medidor.sumar() if volando else self.medidor.entrar()
         if self.cliente and self.cliente.saldo > 0:
             self.monto.setFocus()
 
@@ -422,7 +442,7 @@ class ClienteInterface(PaginaFrase):
         self.ultimo = ruta
         self.vista.mostrar(imagen if imagen is not None else ruta, pantalla, hilo.tam_pantalla)
         copiar_imagen(ruta, self._mitad)
-        self.listo.poner(d["saldo"], 1 - d["saldo"] / max(1, c.total), self.hoja())
+        self.listo.poner(d["saldo"], 1 - d["saldo"] / max(1, c.total), self.hoja(pantalla))
         self.boton.poner("Agenda", listo=True, dibujo="agenda")
         self.poner_estado("listo")
         self.boton.setFocus()
@@ -479,5 +499,6 @@ class ClienteInterface(PaginaFrase):
         registro.eliminar_cliente(c.id)
         respaldo.guardar(self.cfg)
         self.registrado.emit()
-        self.cliente = None
+        self.cliente, self.borrado = None, c         # (la ventana lo lleva a su día, que ahí se encoge: ver app.volver)
         self.volver.emit()
+        self.borrado = None

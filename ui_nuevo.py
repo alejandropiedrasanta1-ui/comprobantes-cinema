@@ -3,19 +3,21 @@
 Cada renglón es un dibujo y el dato: los anillos (o la corona de XV) y el nombre, el calendario y el día, el mapa y el
 lugar, las barras y el paquete, el anillo de lo pagado y la reserva, el teléfono y la captura. No sale todo de golpe: se ve
 hasta el dato que toca y lo demás son barras que se abren al avanzar (o al tocarlas). Enter pasa al espacio que sigue; los puntos del botón son los datos que ya están y, tocándolo, lleva al que falta."""
-from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPixmap
+import math
+
+from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QRectF, QSizeF, QTimer, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import QWidget
-from qfluentwidgets import Action, FluentIcon as FIF, RoundMenu
 
 import estilo
 import motor
 import registro
 import respaldo
-from dibujos import Dibujo, del_evento, mini
+from dibujos import cae, del_evento, Dibujo, salta
 from frase import Hueco, HuecoCaptura, HuecoFecha, HuecoMonto, HuecoOpcion, cuando
 from lista import MAX_SERVICIOS
 from pagina import PaginaFrase
+from paneles import Elegir
 from piezas import Boton, fundir
 from ui_comun import (CTRL, NOMBRES_PAQUETE, Trabajo, abrir, abrir_carpeta_si_toca, abrir_whatsapp, aviso, copiar_imagen,
                       digitos_telefono, formatear_telefono, q)
@@ -36,20 +38,28 @@ class _Barras(QWidget):
         super().__init__(parent)
         self.cfg, self.actual, self.k, self.t = cfg, None, 1.0, 0.0
         self._encima, self.extras = -1, []        # extras: [(nombre, ícono)] de este cliente
+        self.subiendo, self.elige, self.ola, self.cayendo = True, 0.0, -1.0, 1.0      # cayendo: 0 a 1, los servicios al abrir
+        self._laminas = {}
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
         self.hide()
 
     def mover(self, abrir, al_terminar=None):
+        estilo.reservar(460)
         def paso(v):
             self.t = v
             self.update()
+        def caer(v):
+            self.cayendo = v
+            self.update()
+        self.subiendo = abrir
+        estilo.animar(self, "_ani_caen", 0.0 if abrir else 1.0, 1.0, 1150 if abrir else 0, caer, QEasingCurve.Linear)
         if abrir:
             self.show()
             self.raise_()
             self.setFocus()
-        estilo.animar(self, "_ani", self.t, 1.0 if abrir else 0.0, 420 if abrir else 300, paso,
-                      QEasingCurve.OutCubic if abrir else QEasingCurve.InCubic,
+        estilo.animar(self, "_ani", self.t, 1.0 if abrir else 0.0, 560 if abrir else 280, paso,
+                      QEasingCurve.Linear if abrir else QEasingCurve.InCubic,
                       None if abrir else lambda: (self.hide(), al_terminar and al_terminar()))
 
     def _cajas(self):
@@ -60,8 +70,12 @@ class _Barras(QWidget):
         mayor = max((float(p["precio"]) for p in paq.values()), default=1) or 1
         for i, (clave, p) in enumerate(paq.items()):
             alto = min(techo, 300 * self.k + p["precio"] / mayor * (techo - 300 * self.k))
-            t = max(0.0, min(1.0, self.t * 1.24 - i * 0.08))
-            yield clave, p, QRectF(i * (w + sep), H - alto * t, w, alto + 40)
+            t = max(0.0, min(1.0, self.t * 1.3 - i * 0.1))
+            t = salta(t) if self.subiendo else t                # al subir se pasan un poquito y regresan
+            brinco = 16 * self.k * math.sin(math.pi * self.elige) if clave == self.actual else 0
+            if self.ola >= 0:
+                brinco += 13 * self.k * max(0.0, math.sin(math.pi * max(0.0, min(1.0, self.ola * 2.2 - i * 0.36))))
+            yield clave, p, QRectF(i * (w + sep), H - alto * t - brinco, w, alto + 60)
 
     @property
     def y0(self):
@@ -101,7 +115,7 @@ class _Barras(QWidget):
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
-        k, blanco = self.k, QColor("white")
+        k = self.k
         p.setOpacity(max(0.0, min(1.0, self.t * 2.4 - 1.4)))
         x, lado = 0.0, 62 * k
         for nombre, icono in self.extras:          # los extras del cliente, arriba
@@ -118,40 +132,91 @@ class _Barras(QWidget):
         for i, (clave, paq, r) in enumerate(self._cajas()):
             if r.top() >= self.height():
                 continue
-            si = clave == self.actual
-            col = QColor(estilo.MANGO) if si else estilo.mezclar(fondo, "white", 0.12 if i == self._encima else 0)
-            p.setPen(Qt.NoPen)
-            p.setBrush(col)
-            p.drawRoundedRect(r, 26 * k, 26 * k)
-            tinta = QColor(estilo.TINTA) if si else blanco
-            p.setPen(tinta)
-            x, ancho = r.left() + 24 * k, r.width() - 40 * k
-            px = 57 * k
-            precio = q(paq["precio"])
-            while px > 12 and QFontMetricsF(estilo.letra(px, 600)).horizontalAdvance(precio) > ancho:
-                px -= 1
-            p.setFont(estilo.letra(px, 600))
-            p.drawText(QPointF(x, r.top() + 76 * k), precio)
-            nombre = NOMBRES_PAQUETE.get(clave, clave.title())
-            px2 = 40 * k
-            while px2 > 11 and QFontMetricsF(estilo.letra(px2)).horizontalAdvance(nombre) > ancho:
-                px2 -= 1
-            p.setFont(estilo.letra(px2))
-            p.drawText(QPointF(x, r.top() + 128 * k), nombre)
-            # lo que incluye: sus íconos, que van apareciendo
-            incluye = paq.get("incluye", [])
-            s, sep = max(17.0, 40 * k), 15 * k
-            cols = max(1, int((ancho + sep) // (s + sep)))
-            cols = max(1, min(cols, 4))
-            for j, (_, _, icono) in enumerate(incluye):
-                cx, cy = x + (j % cols) * (s + sep), r.top() + 160 * k + (j // cols) * (s + sep)
-                if cy + s > self.height() - 6:
-                    break
-                a = max(0.0, min(1.0, self.t * 2.6 - 1.3 - j * 0.06))
-                p.setOpacity(a * (1.0 if si else 0.92))
-                p.drawPixmap(QPointF(cx, cy + (1 - a) * 14 * k), estilo.pixmap_icono(icono, tinta, round(s)))
+            si, encima = clave == self.actual, i == self._encima
+            if self.cayendo >= 1:
+                p.drawPixmap(r.topLeft(), self._lamina(clave, paq, r, si, encima, fondo))
+                continue
+            p.drawPixmap(r.topLeft(), self._lamina(clave, paq, r, si, encima, fondo, vacia=True))        # al abrir, le caen adentro
+            tinta = QColor(estilo.TINTA) if si else QColor("white")
+            for j, (icono, b) in enumerate(self._bloques(paq, r)):
+                u = (self.cayendo * 1.28 - 0.26 - i * 0.07 - j * 0.03) / 0.46
+                if u > 0:
+                    p.setOpacity(min(1.0, u * 5))
+                    self._bloque(p, icono, b.translated(r.left(), r.top() - cae(u) * max(0.0, b.top() - 140 * k)), tinta)
             p.setOpacity(1.0)
         p.end()
+
+    def _bloques(self, paq, r):
+        """[(ícono, su lugar desde la esquina de la barra)]: apilados desde abajo, como en la página Paquetes."""
+        k, incluye = self.k, paq.get("incluye", [])
+        g, borde, util = 8 * k, 24 * k, r.width() - 48 * k
+        alto = r.height() - 60                       # (la barra sigue 60 px debajo de la ventana)
+        s = self._lado(util, g, borde)
+        cols = max(1, int((util + g) // (s + g)))
+        return [(x[2], QRectF(borde + (j % cols) * (s + g), alto - borde - (j // cols + 1) * (s + g) + g, s, s)) for j, x in enumerate(incluye)]
+
+    def _lado(self, util, g, borde):
+        """Lo más grande que pueden ser los bloques para que quepan en todas las barras (iguales en todas)."""
+        k, s = self.k, max(26.0, 72 * self.k)
+        cajas = [(len(paq.get("incluye", [])), r.height() - 60 - 150 * k - borde) for _, paq, r in self._cajas()]
+        while s > 14 and any(math.ceil(n / max(1, int((util + g) // (s + g)))) * (s + g) > libre for n, libre in cajas):
+            s -= 1.0
+        return s
+
+    @staticmethod
+    def _bloque(p, icono, b, tinta):
+        p.setPen(Qt.NoPen)
+        p.setBrush(estilo.alfa(tinta, 34))
+        p.drawRoundedRect(b, b.width() * 0.3, b.width() * 0.3)
+        lado = round(b.width() * 0.56)
+        p.drawPixmap(QPointF(b.center().x() - lado / 2, b.center().y() - lado / 2), estilo.pixmap_icono(icono, tinta, lado))
+
+    def gesto(self):
+        """Una tras otra dan un saltito."""
+        def paso(t):
+            self.ola = t if t < 1 else -1.0
+            self.update()
+        estilo.animar(self, "_ani_ola", 0.0, 1.0, 1300, paso, QEasingCurve.Linear)
+
+    def brincar(self):
+        """La elegida da un salto."""
+        def paso(v):
+            self.elige = v
+            self.update()
+        estilo.animar(self, "_ani_elige", 0.0, 1.0, 320, paso, QEasingCurve.OutQuad, lambda: paso(0.0))
+
+    def _lamina(self, clave, paq, r, si, encima, fondo, vacia=False):
+        """Una barra ya dibujada (se hace una vez; al subir solo se mueve)."""
+        dpr, k = self.devicePixelRatioF(), self.k
+        incluye = paq.get("incluye", [])
+        llave = (clave, paq["precio"], tuple(x[2] for x in incluye), round(r.width()), round(r.height()), si, encima, fondo.name(), dpr, vacia)
+        pm = self._laminas.get(llave)
+        if pm is not None:
+            return pm
+        if len(self._laminas) > 16:
+            self._laminas.clear()
+        pm = QPixmap(math.ceil(r.width() * dpr), math.ceil(r.height() * dpr))
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing | QPainter.SmoothPixmapTransform)
+        blanco = QColor("white")
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(estilo.MANGO) if si else estilo.mezclar(fondo, "white", 0.12 if encima else 0))
+        p.drawRoundedRect(QRectF(0, 0, r.width(), r.height()), 26 * k, 26 * k)
+        tinta = QColor(estilo.TINTA) if si else blanco
+        p.setPen(tinta)
+        x, ancho = 24 * k, r.width() - 40 * k
+        precio, nombre = q(paq["precio"]), NOMBRES_PAQUETE.get(clave, clave.title())
+        p.setFont(estilo.letra(estilo.que_quepa(precio, 57 * k, ancho), 600))
+        p.drawText(QPointF(x, 76 * k), precio)
+        p.setFont(estilo.letra(estilo.que_quepa(nombre, 40 * k, ancho, 500, minimo=11)))
+        p.drawText(QPointF(x, 128 * k), nombre)
+        for icono, b in () if vacia else self._bloques(paq, r):          # lo que incluye
+            self._bloque(p, icono, b, tinta)
+        p.end()
+        self._laminas[llave] = pm
+        return pm
 
     libre = 0        # lo que ocupa el botón de extras a la derecha
 
@@ -224,6 +289,7 @@ class NuevoInterface(PaginaFrase):
             s.connect(self._cambio)
         self.zona.cambiada.connect(lambda _: self.estado == "frase" and self.boton.setFocus())
         self.zona.cambiada.connect(self._poner_foto)
+        self.zona.arrastrada.connect(self.traen_captura)
         self._abiertos = set()      # espacios cuyo renglón se abrió tocándolo, antes de que le tocara
         self.frase.hasta = 1
         self.frase.tocada.connect(self._tocar_renglon)
@@ -258,7 +324,7 @@ class NuevoInterface(PaginaFrase):
         self.d_telefono.poner(bien=len(digitos_telefono(self.telefono.text())) >= 10)
 
     def _poner_foto(self, ruta=""):
-        self.d_captura.poner(img=mini(QPixmap(ruta)) if ruta else None)
+        self.recibir_foto(self.d_captura, ruta)
 
     def _mostrar_renglones(self, animar=True):
         """Hasta el primer dato que falta, y los renglones que ya tienen algo o que se abrieron tocándolos."""
@@ -302,10 +368,19 @@ class NuevoInterface(PaginaFrase):
             self._cambio()
             self.titulo_cambiado.emit()
         telon = getattr(self.window(), "telon", None)
-        if telon is None or not self.isVisible():
+        if telon is None or not self.isVisible() or telon.ocupado():
             return hacer()
         centro = self.d_evento.mapTo(self.window(), self.d_evento.rect().center())
-        telon.circulo(estilo.color_evento(nuevo), QPointF(centro), hacer)
+        antes = self.grab()
+        hacer()
+        self.d_evento.t = 0.0                 # el dibujo nuevo salta cuando el color ya llegó
+        telon.destapar(antes, self.grab(), QPointF(centro), self.d_evento.saltar)
+
+    def que_celebra(self):
+        return del_evento(self.evento)
+
+    def _quienes(self):
+        return [self.barras.gesto] if self.estado == "paquetes" else super()._quienes()
 
     def titulo(self):
         return "" if self.fecha_evento.vacia else cuando(self.fecha_evento.dia())
@@ -370,6 +445,7 @@ class NuevoInterface(PaginaFrase):
 
     def _tocar_paquete(self, clave):
         self.elegir_paquete(clave)
+        self.barras.brincar()
         self._t_cerrar.start()
 
     def elegir_paquete(self, clave, desde_usuario=True):
@@ -404,26 +480,15 @@ class NuevoInterface(PaginaFrase):
         self.barras.update()
 
     def _menu_extras(self):
+        """El catálogo de extras; arriba, los que ya tiene (tocarlos los quita)."""
         self._t_cerrar.stop()
-        menu = RoundMenu(parent=self)
-        ex = self._catalogo_extras()
-        for i, (c, o) in enumerate(self.extras):     # los ya agregados, para quitarlos
-            if c in ex:
-                a = Action(FIF.DELETE, f"Quitar {ex[c]['titulo']}, {ex[c]['opciones'][o][0]}", self)
-                a.triggered.connect(lambda _=False, i=i: self._quitar_extra(i))
-                menu.addAction(a)
-        if self.extras:
-            menu.addSeparator()
-        for extra in self.cfg.get("extras", []):
-            sub = RoundMenu(extra["titulo"], self)
-            sub.setIcon(estilo.icono(extra["icono"]))
-            for i, (texto, precio) in enumerate(extra["opciones"]):
-                a = Action(f"{texto}, {q(precio)}", self)
-                a.triggered.connect(lambda _=False, c=extra["clave"], o=i: self._agregar_extra(c, o))
-                sub.addAction(a)
-            menu.addMenu(sub)
+        ex, ventana = self._catalogo_extras(), self.window()
         w = self.b_extra if self.b_extra.isVisible() else self.mas
-        menu.exec(w.mapToGlobal(QPoint(0, w.height() + 6)))
+        items = [dict(titulo=e["titulo"], icono=e["icono"], dato=e["clave"], opciones=[(t, q(precio)) for t, precio in e["opciones"]],
+                      nota="\n".join(f"{t}: {q(precio)}" for t, precio in e["opciones"])) for e in self.cfg.get("extras", [])]
+        puestos = [(ex[c]["titulo"], ex[c]["icono"]) if c in ex else (c, "chispa") for c, _ in self.extras]
+        Elegir(ventana, QRectF(QPointF(w.mapTo(ventana, QPoint(0, 0))), QSizeF(w.size())), items, self._agregar_extra,
+               puestos, self._quitar_extra).abrir()
 
     def _agregar_extra(self, clave, opcion):
         if len(self._servicios()) >= MAX_SERVICIOS:
@@ -488,6 +553,7 @@ class NuevoInterface(PaginaFrase):
             self.boton.poner("Corregir" if self.cliente_id else "Generar", listo=True, dibujo="destello")
 
     def _cambio(self, *_):
+        self.vida.callar()
         self._armar()
         self._poner_dibujos()
         self._mostrar_renglones()
@@ -532,6 +598,12 @@ class NuevoInterface(PaginaFrase):
         self.viendo = False
         self._abiertos.clear()
         self.frase.mostrar(1, animar=False)
+        for w in (self.frase, self.listo, self.barras):          # un cambio a medio camino ya no debe esconder nada
+            for nombre in ("_ani_fundir", "_ani"):
+                ani = getattr(w, nombre, None)
+                if ani is not None:
+                    ani.stop()
+        self.barras.t, self.barras.cayendo = 0.0, 1.0
         self.listo.hide()
         self.barras.hide()
         self.b_extra.hide()
@@ -546,7 +618,7 @@ class NuevoInterface(PaginaFrase):
         if self.vista.pix is None:
             self.vista.dibujar()
         if self.estado == "frase":
-            self.frase.entrar()
+            self.entrar()
             f = self._faltantes()
             (f[0][0] if f and f[0][0] is not self.cual else self.festejado).setFocus()
 
@@ -626,7 +698,7 @@ class NuevoInterface(PaginaFrase):
         self._mitad_ultimo = mitad
         self.vista.mostrar(imagen if imagen is not None else ruta, pantalla, hilo.tam_pantalla)
         copiar_imagen(ruta, mitad)
-        self.listo.poner(d["saldo"], d["monto"] / max(1, d["total"]), self.hoja())
+        self.listo.poner(d["saldo"], d["monto"] / max(1, d["total"]), self.hoja(pantalla))
         self.boton.poner("Agenda", listo=True, dibujo="agenda")
         self.poner_estado("listo")
         self.boton.setFocus()

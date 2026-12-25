@@ -19,7 +19,9 @@ Si se cambia el diseño (solo en una computadora con **PhotoCraft**, que el prog
 - Interfaz: PySide6 (Qt 6) + PySide6-Fluent-Widgets.
 - Historial: SQLite local.
 - Pantallas: `ui_agenda.py`, `ui_nuevo.py` y `ui_cliente.py` (las dos sobre `pagina.py` y `frase.py`),
-  `ui_paquetes.py` y `ui_ajustes.py`; colores y letras en `estilo.py`.
+  `ui_paquetes.py` y `ui_ajustes.py`; colores y letras en `estilo.py`. El paso de una a otra está en `piezas.py`
+  (`Telon`) y lo que vuela entre ellas, en `vuelo.py`; los controles de Ajustes, en `controles.py`;
+  el calendario y el catálogo de extras, en `paneles.py`; y los gestos de los dibujos cuando nadie toca nada, en `vida.py`.
 
 ## Dónde guarda todo
 

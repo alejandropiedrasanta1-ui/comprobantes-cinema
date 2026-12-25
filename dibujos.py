@@ -8,12 +8,14 @@
 Muchos dicen el dato: el calendario trae el día, las barras el paquete elegido, el anillo cuánto se ha pagado y
 la captura es la foto misma. Todos se dibujan en un cuadro de 100 × 100."""
 import math
+from functools import lru_cache
 
 from PySide6.QtCore import QEasingCurve, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import QWidget
 
 import estilo
+from vida import gesto
 
 
 def _lim(x):
@@ -24,6 +26,15 @@ def salta(t):
     """De 0 a 1 pasándose un poquito, como algo que cae en su lugar."""
     t = _lim(t) - 1
     return 1 + 2.7 * t ** 3 + 1.7 * t * t
+
+
+def cae(t):
+    """Alto (0: en el suelo) de algo que cae desde 1 y rebota dos veces."""
+    for desde, hasta, alto in ((-0.46, 0.46, 1.0), (0.46, 0.8, 0.24), (0.8, 1.0, 0.06)):
+        if t < hasta:
+            u = (t - (desde + hasta) / 2) / ((hasta - desde) / 2)
+            return alto * (1 - u * u)
+    return 0.0
 
 
 def frena(t):
@@ -77,8 +88,9 @@ def _boda(p, c, t, v, d):
 
 
 def _xv(p, c, t, v, d):
-    y = -46 * (1 - salta(t)) - 5 * v
-    p.translate(0, y)
+    s = salta(t)
+    p.translate(0, -5 * v)
+    _crecer(p, 0.35 + 0.65 * s, 50, 90, max(0.05, s))
     _girar(p, -6 * v, 50, 80)
     _lleno(p, c)
     f = QPainterPath(QPointF(17, 74))
@@ -134,7 +146,8 @@ def _lugar(p, c, t, v, d):
     sombra = 0.4 + 0.6 * _lim(b) - 0.3 * v
     _lleno(p, _suave(c, 90))
     p.drawEllipse(QPointF(50, 90), 20 * sombra, 6 * sombra)
-    p.translate(0, -60 * (1 - b) - 9 * v)
+    p.translate(0, -9 * v)
+    _crecer(p, 0.3 + 0.7 * b, 50, 90, max(0.02, b))        # brota desde su punta
     f = QPainterPath(QPointF(50, 90))
     f.cubicTo(34, 66, 21, 54, 21, 36)
     f.arcTo(QRectF(21, 7, 58, 58), 180, -180)
@@ -416,10 +429,216 @@ def _todos(p, c, t, v, d):
         p.drawRoundedRect(QRectF(50 + x * (21 + s) - 15.5, 50 + y * (21 + s) - 15.5, 31, 31), 9, 9)
 
 
+# ================= Los ajustes =================
+def _hoja(p, r, color, rayas, n=3):
+    """Una hoja con sus renglones."""
+    _lleno(p, color)
+    p.drawRoundedRect(r, 6, 6)
+    _lleno(p, rayas)
+    for i in range(n):
+        p.drawRoundedRect(QRectF(r.left() + r.width() * 0.18, r.top() + 9 + i * 10,
+                                 r.width() * (0.64 if i != n - 1 else 0.4), 4.5), 2.2, 2.2)
+
+
+def _guardar(p, c, t, v, d):
+    """La hoja cae dentro de la carpeta."""
+    b = salta(t)
+    _lleno(p, _suave(c, 140))
+    p.drawRoundedRect(QRectF(8, 26, 38, 26), 9, 9)
+    p.drawRoundedRect(QRectF(8, 34, 84, 54), 11, 11)
+    _hoja(p, QRectF(25, 10 - 46 * (1 - b) - 11 * v, 50, 60), MANGO, estilo.alfa(estilo.TINTA, 120))
+    _lleno(p, c)
+    f = QPolygonF([QPointF(12, 54), QPointF(88, 54), QPointF(84 + 5 * v, 86), QPointF(16 - 5 * v, 86)])
+    p.setPen(QPen(QColor(c), 9, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    p.drawPolygon(f)
+
+
+def _terminar(p, c, t, v, d):
+    """Al terminar, la carpeta se abre y enseña la hoja (on: de 0, cerrada, a 1)."""
+    on = d.get("on", 1.0) * _lim(t)
+    _lleno(p, _suave(c, 140))
+    p.drawRoundedRect(QRectF(8, 26, 38, 26), 9, 9)
+    p.drawRoundedRect(QRectF(8, 34, 84, 54), 11, 11)
+    y = 40 - 36 * salta(on) - 7 * v * on
+    if on > 0:
+        p.save()
+        p.setClipRect(QRectF(0, -40, 100, 118))
+        _hoja(p, QRectF(25, y, 50, 60), "white" if QColor(c) != QColor("white") else MANGO, estilo.alfa(estilo.TINTA, 120), 2)
+        p.restore()
+    ab = 7 * on
+    p.setPen(QPen(QColor(c), 9, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    p.setBrush(QColor(c))
+    p.drawPolygon(QPolygonF([QPointF(12 - ab, 42 + 14 * on), QPointF(88 + ab, 42 + 14 * on), QPointF(86, 86), QPointF(14, 86)]))
+    k = salta(_lim(on * 2 - 1))
+    if k > 0:
+        p.save()
+        _crecer(p, k, 74, 70)
+        _lleno(p, estilo.TINTA)
+        p.drawEllipse(QPointF(74, 70), 15, 15)
+        _linea(p, MANGO, 5.5)
+        p.drawPolyline([QPointF(67.5, 70.5), QPointF(72, 75), QPointF(80.5, 65.5)])
+        p.restore()
+
+
+def _nitida(p, c, t, v, d):
+    """Una foto hecha de cuadritos: con más calidad, más chicos (n: cuántos por lado)."""
+    _crecer(p, 0.6 + 0.4 * salta(t))
+    _girar(p, -4 + 4 * v)
+    r = QRectF(9, 12, 82, 76)
+    _lleno(p, c)
+    p.drawRoundedRect(r, 13, 13)
+    adentro = r.adjusted(7, 7, -7, -7)
+    n = max(3, round(d.get("n", 12)))
+    lado = adentro.width() / n
+    filas = math.ceil(adentro.height() / lado)
+    camino = QPainterPath()
+    camino.addRoundedRect(adentro, 7, 7)
+    p.setClipPath(camino)
+    p.fillRect(adentro, QColor("#BFD3FF"))
+    p.setRenderHint(QPainter.Antialiasing, False)
+    for i in range(n):
+        for j in range(filas):
+            x, y = (i + 0.5) / n * 100, (j + 0.5) / filas * 100
+            if math.hypot(x - 30, y - 32) < 15:
+                color = MANGO
+            elif y > 100 - 58 * max(0.0, 1 - abs(x - 68) / 48):
+                color = estilo.OTRO
+            elif y > 100 - 40 * max(0.0, 1 - abs(x - 26) / 44):
+                color = "#6F83D6"
+            else:
+                continue
+            p.fillRect(QRectF(adentro.left() + i * lado, adentro.top() + j * lado, lado + 0.3, lado + 0.3), QColor(color))
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.setClipping(False)
+
+
+def _pelota(p, c, t, v, d):
+    """Una pelota que bota de izquierda a derecha (fase: por dónde va, de 0 a 1; on: de 0, quieta, a 1)."""
+    on, fase = d.get("on", 1.0), d.get("fase", 0.62)
+    _lleno(p, _suave(c, 90))
+    p.drawRoundedRect(QRectF(4, 88, 92, 6), 3, 3)
+
+    def donde(f):
+        f = _lim(f) * 3
+        i = min(2, int(f))
+        u = f - i
+        return QPointF(14 + 72 * f / 3, 76 - (56, 36, 20)[i] * 4 * u * (1 - u) * on * (0.9 if i == 0 else 1)), min(u, 1 - u)
+    if on > 0:
+        for i in range(12):                       # por dónde pasó
+            f = fase - (i + 1) * 0.045
+            if f > 0:
+                q, _ = donde(f)
+                _lleno(p, _suave(c, round(120 * on * (1 - i / 12))))
+                p.drawEllipse(q, 3.4 - i * 0.18, 3.4 - i * 0.18)
+    q, suelo = donde(fase if on > 0 else 0.5)
+    if on < 1:
+        q = QPointF(q.x() * on + 50 * (1 - on), q.y() * on + 76 * (1 - on))
+    achata = max(0.0, 1 - suelo * 9) * 0.26 * on * _lim(t)
+    p.translate(q.x(), q.y() + 12 * achata)
+    p.scale((1 + achata) * salta(t), (1 - achata) * max(0.01, salta(t)))
+    _lleno(p, estilo.mezclar(c, MANGO, on))
+    p.drawEllipse(QPointF(0, 0), 12, 12)
+
+
+def _sol(p, c, t, v, d):
+    _girar(p, 45 * v)
+    _lleno(p, MANGO)
+    p.drawEllipse(QPointF(50, 50), 22, 22)
+    _linea(p, MANGO, 8)
+    for i in range(8):
+        a = math.radians(i * 45)
+        p.drawLine(QPointF(50 + 34 * math.cos(a), 50 + 34 * math.sin(a)),
+                   QPointF(50 + (42 + 4 * v) * math.cos(a), 50 + (42 + 4 * v) * math.sin(a)))
+
+
+def _luna(p, c, t, v, d):
+    _girar(p, -14 * v)
+    f = QPainterPath()
+    f.addEllipse(QPointF(46, 52), 36, 36)
+    g = QPainterPath()
+    g.addEllipse(QPointF(62, 40), 32, 32)
+    _lleno(p, c)
+    p.drawPath(f.subtracted(g))
+    _lleno(p, MANGO)
+    p.drawEllipse(QPointF(68, 34), 5 + 2 * v, 5 + 2 * v)
+    p.drawEllipse(QPointF(84, 56), 3.2 + 1.5 * v, 3.2 + 1.5 * v)
+
+
+def _mitad(p, c, t, v, d):
+    """El del sistema: mitad día, mitad noche."""
+    _girar(p, 180 * v)
+    _linea(p, c, 7)
+    p.drawEllipse(QPointF(50, 50), 36, 36)
+    _lleno(p, c)
+    f = QPainterPath(QPointF(50, 14))
+    f.arcTo(QRectF(14, 14, 72, 72), 90, 180)
+    f.closeSubpath()
+    p.drawPath(f)
+
+
+def _enlace(p, c, t, v, d):
+    """Dos agendas unidas: lo de una pasa a la otra (fase: el punto que viaja; on: de 0, separadas, a 1)."""
+    on, fase = d.get("on", 1.0) * _lim(t), d.get("fase", 0.25)
+    lejos = 7 * (1 - on)
+    for x, color, giro in ((4 - lejos, c, -9), (62 + lejos, MANGO, 9)):
+        p.save()
+        _girar(p, giro * (1 - on), x + 17, 55)
+        _lleno(p, color if on > 0.5 or x < 30 else _suave(c, 120))
+        p.drawRoundedRect(QRectF(x, 28, 34, 54), 8, 8)
+        _lleno(p, estilo.alfa(estilo.TINTA, 110))
+        p.drawRoundedRect(QRectF(x + 7, 37, 13, 5), 2.5, 2.5)
+        p.drawRoundedRect(QRectF(x + 7, 70, 20, 5), 2.5, 2.5)
+        p.restore()
+    if on > 0:
+        f = QPainterPath(QPointF(21, 24))
+        f.cubicTo(34, 2, 66, 2, 79, 24)
+        lapiz = QPen(_suave(c, round(170 * on)), 4.5, Qt.CustomDashLine, Qt.RoundCap)
+        lapiz.setDashPattern([0.1, 2.3])
+        p.setPen(lapiz)
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(f)
+        ida = 1 - abs(1 - 2 * fase)
+        _lleno(p, c)
+        p.drawEllipse(f.pointAtPercent(_lim(ida)), 7 * on, 7 * on)
+
+
+def _copias(p, c, t, v, d):
+    """Hojas iguales, una detrás de otra (on: de 0, una sola, a 1)."""
+    on = d.get("on", 1.0) * salta(t)
+    abre = on * (1 + 0.45 * v)
+    for i in (2, 1):
+        p.save()
+        _girar(p, 11 * i * abre, 40, 92)
+        p.setOpacity(p.opacity() * min(1.0, max(0.0, d.get("on", 1.0))))
+        _hoja(p, QRectF(18, 16, 48, 66), estilo.mezclar(c, estilo.TINTA, 0.17 * i), QColor(0, 0, 0, 0))
+        p.restore()
+    _hoja(p, QRectF(18, 16, 48, 66), c, estilo.alfa(estilo.TINTA, 110), 4)
+    k = salta(_lim(on * 1.6 - 0.6))
+    if k > 0:
+        _crecer(p, k, 66, 78)
+        _lleno(p, MANGO)
+        p.drawEllipse(QPointF(66, 78), 15, 15)
+        _linea(p, estilo.TINTA, 5.5)
+        p.drawPolyline([QPointF(59.5, 78.5), QPointF(64, 83), QPointF(72.5, 73.5)])
+
+
+def _pasar(p, c, t, v, d):
+    """Dos flechas en círculo: pasar todo otra vez."""
+    _girar(p, 180 * v)
+    _linea(p, c, 10)
+    for giro in (0, 180):
+        p.save()
+        _girar(p, giro)
+        p.drawArc(QRectF(16, 16, 68, 68), 25 * 16, 125 * 16)
+        p.drawPolyline([QPointF(84, 12), QPointF(82, 35), QPointF(60, 32)])
+        p.restore()
+
+
 TODOS = {k[1:]: f for k, f in list(globals().items()) if k in (
     "_boda", "_xv", "_fiesta", "_dia", "_lugar", "_paquete", "_pago", "_telefono", "_captura", "_whatsapp", "_carpeta",
     "_lapiz", "_basura", "_copiar", "_ojo", "_lupa", "_mas", "_x", "_volver", "_hecho", "_deshacer", "_aviso", "_destello",
-    "_agenda", "_ajustes", "_viene", "_tarde", "_todos")}
+    "_agenda", "_ajustes", "_viene", "_tarde", "_todos", "_guardar", "_terminar", "_nitida", "_pelota", "_sol", "_luna",
+    "_mitad", "_enlace", "_copias", "_pasar")}
 TODOS["paquetes"] = _paquete
 
 
@@ -451,6 +670,23 @@ def dibujar_suave(p, nombre, r, color, opacidad, t=1.0, v=0.0, **datos):
     p.setOpacity(p.opacity() * max(0.0, opacidad))
     p.drawPixmap(QPointF(r.left() - m, r.top() - m), pm)
     p.restore()
+
+
+@lru_cache(maxsize=10)
+def marca(nombre, lado, dpr, giro=-12):
+    """Un dibujo enorme, todo blanco, para ponerlo casi transparente de fondo (se hace una vez por tamaño)."""
+    pm = QPixmap(math.ceil(lado * dpr), math.ceil(lado * dpr))
+    pm.setDevicePixelRatio(dpr)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.translate(lado / 2, lado / 2)
+    p.rotate(giro)
+    dibujar(p, nombre, QRectF(-lado * 0.41, -lado * 0.41, lado * 0.82, lado * 0.82), "white")
+    p.resetTransform()
+    p.setCompositionMode(QPainter.CompositionMode_SourceIn)
+    p.fillRect(QRectF(0, 0, lado, lado), QColor("white"))
+    p.end()
+    return pm
 
 
 def del_evento(evento):
@@ -486,12 +722,13 @@ class Dibujo(QWidget):
         else:
             self.update()
 
-    def saltar(self, ms=620):
+    def saltar(self, ms=620, espera=0):
+        """espera: ms antes de empezar (para que varios salten uno tras otro)."""
         def paso(x):
-            self.t = x
+            self.t = max(0.0, x)
             self.update()
         if self.isVisible():
-            estilo.animar(self, "_ani_t", 0.0, 1.0, ms, paso, QEasingCurve.Linear)
+            estilo.animar(self, "_ani_t", -espera / ms, 1.0, ms + espera, paso, QEasingCurve.Linear)
         else:
             paso(1.0)
 
@@ -506,6 +743,11 @@ class Dibujo(QWidget):
     def leaveEvent(self, e):
         if self.tocable:
             estilo.animar(self, "_ani_v", self.v, 0.0, 260, self._paso_v)
+
+    def gesto(self):
+        """El mismo movimiento de cuando se señala, solo."""
+        if not self.underMouse() or not self.tocable:
+            gesto(self, "_ani_v", self._paso_v)
 
     def mouseReleaseEvent(self, e):
         if self.tocable and e.button() == Qt.LeftButton and self.rect().contains(e.position().toPoint()):
@@ -546,12 +788,13 @@ class Medidor(QWidget):
         self.total, self.pagado, self.ahora = 1.0, 0.0, 0.0
         self._v = [0.0, 0.0, 0.0]            # lo que se ve: proporción pagada, proporción de ahora y lo que falta (Q)
         self.px, self.ancho, self.color, self.fase = 40, 400, QColor(estilo.BODA), 0.0
+        self._luz = 1.0                      # la luz que recorre lo pagado
         self.setFocusPolicy(Qt.NoFocus)
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
 
     def poner(self, total, pagado, ahora=0, animar=True):
         self.total, self.pagado, self.ahora = max(1.0, total), pagado, ahora
-        meta = [_lim(pagado / self.total), _lim(ahora / self.total), max(total - pagado, 0.0)]
+        meta = [_lim(pagado / self.total) if total > 0 else 1.0, _lim(ahora / self.total), max(total - pagado, 0.0)]
         de = list(self._v)
 
         def paso(t):
@@ -576,6 +819,23 @@ class Medidor(QWidget):
             self.update()
         estilo.animar(self, "_ani", 0.0, 1.0, 760, paso, QEasingCurve.OutCubic)
 
+    def gesto(self):
+        """Las rayas corren y una luz recorre lo ya pagado."""
+        def paso(t):
+            self._luz = t
+            self.fase = t * 2 if self._v[1] > 0 else self.fase
+            self.update()
+        estilo.animar(self, "_ani_luz", 0.0, 1.0, 1300, paso, QEasingCurve.InOutSine)
+
+    def sumar(self):
+        """Lo de ahora (las rayas) crece desde lo ya pagado."""
+        pagado, ahora, falta = self._v
+
+        def paso(t):
+            self._v, self.fase = [pagado, ahora * t, falta], t
+            self.update()
+        estilo.animar(self, "_ani", 0.0, 1.0, 620, paso, QEasingCurve.OutQuart)
+
     def poner_color(self, color):
         self.color = QColor(color)
         self.update()
@@ -598,12 +858,9 @@ class Medidor(QWidget):
         p.setOpacity(self.aparece)
         falta = math.ceil(self._v[2] - 0.001)
         p.setFont(estilo.letra(self.px, 600))
-        m = QFontMetricsF(p.font())
-        texto = f"Q{falta:,}"
-        lado = self.px * 0.95
-        fin = lado if falta <= 0 else m.horizontalAdvance(texto)
-        W, h = self.width(), self.px * 0.56
-        barra = QRectF(0, (self.height() - h) / 2, max(h * 2, W - fin - self.px * 0.45), h)
+        texto, lado = f"Q{falta:,}", self.px * 0.95
+        barra, punto, _ = self.plano(falta)
+        h = barra.height()
         r = h / 2
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(255, 255, 255, 58))
@@ -630,14 +887,28 @@ class Medidor(QWidget):
         if a > 0.5:
             p.setBrush(QColor(MANGO))
             p.drawRoundedRect(QRectF(barra.left(), barra.top(), max(a, h), h), r, r)
+            if 0 < self._luz < 1:
+                x = barra.left() - h * 2 + (a + h * 2) * self._luz
+                p.setClipRect(QRectF(barra.left(), barra.top(), a, h), Qt.IntersectClip)
+                p.setBrush(QColor(255, 255, 255, 130))
+                p.drawPolygon(QPolygonF([QPointF(x, barra.bottom()), QPointF(x + h, barra.top()),
+                                         QPointF(x + h * 1.8, barra.top()), QPointF(x + h * 0.8, barra.bottom())]))
         p.restore()
-        x = W - fin
         if falta <= 0:
-            dibujar(p, "hecho", QRectF(x, (self.height() - lado) / 2, lado, lado), "white", self.fase)
+            dibujar(p, "hecho", QRectF(punto.x(), (self.height() - lado) / 2, lado, lado), "white", self.fase)
         else:
             p.setPen(QColor("white"))
-            p.drawText(QPointF(x, (self.height() - m.height()) / 2 + m.ascent()), texto)
+            p.drawText(punto, texto)
         p.end()
+
+    def plano(self, falta):
+        """(la barra, el punto donde empieza la cantidad, el cuadro de la palomita)."""
+        m = QFontMetricsF(estilo.letra(self.px, 600))
+        lado = self.px * 0.95
+        fin = lado if falta <= 0 else m.horizontalAdvance(f"Q{falta:,}")
+        W, H, h = max(self.width(), 1), self.height(), self.px * 0.56
+        return (QRectF(0, (H - h) / 2, max(h * 2, W - fin - self.px * 0.45), h),
+                QPointF(W - fin, (H - m.height()) / 2 + m.ascent()), QRectF(W - fin, (H - lado) / 2, lado, lado))
 
 
 def mini(img, lado=220):

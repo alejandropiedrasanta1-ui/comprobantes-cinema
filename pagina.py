@@ -5,17 +5,19 @@ import re
 import traceback
 from pathlib import Path
 
-from PySide6.QtCore import QCoreApplication, QEasingCurve, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPen, QPixmap
+from PySide6.QtCore import QCoreApplication, QEasingCurve, QPoint, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QCursor, QFontMetricsF, QPainter, QPen, QPixmap, QRegion
 from PySide6.QtWidgets import QApplication, QWidget
 
 import estilo
-from dibujos import dibujar, frena
+from dibujos import cae, dibujar, frena, marca, mini, salta
 from frase import Frase, HuecoFecha
 from piezas import Boton, Fiesta, entre, fundir
 from ui_agenda import escala
 from ui_comun import aviso, q
 from vista import MARGEN_LIENZO, PROPORCION, Vista
+from vida import Vida
+from vuelo import Foto, entre_rect
 
 SUAVES = {estilo.BODA: "#A6DDCF", estilo.XV: "#FFC4DA", estilo.OTRO: "#C7D1F7"}   # el texto fijo de la frase
 ANGOSTA = 940        # por debajo se ve la frase o el comprobante, no los dos
@@ -26,7 +28,7 @@ class _Listo(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.k, self.t = 1.0, 1.0
+        self.k, self.t, self._bota = 1.0, 1.0, 1.0
         self.falta, self.parte, self.hoja = 0, 1.0, None
         self.setToolTip("Ya está copiado: pégalo en WhatsApp")
 
@@ -41,14 +43,37 @@ class _Listo(QWidget):
             self.update()
         estilo.animar(self, "_ani", 0.0, 1.0, 1700, paso, QEasingCurve.Linear)
 
-    def _sube(self, p, x, base, px, texto, retraso):
-        t = 1 - (1 - entre((self.t - retraso) / 0.3, 0.0, 1.0)) ** 4
+    def gesto(self):
+        """El punto da un bote."""
+        def paso(v):
+            self._bota = v
+            self.update(0, 0, self.width(), round(self.height() * 0.66))
+        estilo.animar(self, "_ani_bota", 0.0, 1.0, 900, paso, QEasingCurve.Linear)
+
+    def _palabra(self, p, x, base, px):
+        """«Listo» letra por letra, y su punto (mango) que cae y rebota."""
+        m = QFontMetricsF(p.font())
+        for i, letra in enumerate("Listo"):
+            t = entre((self.t - 0.028 * i) / 0.2, 0.0, 1.0)
+            if t <= 0:
+                continue
+            p.save()
+            if t < 1:
+                p.setClipRect(QRectF(-px, base - px * 1.12, self.width() + 2 * px, px * 1.3))
+            p.drawText(QPointF(x + m.horizontalAdvance("Listo"[:i]), base + (1 - salta(t)) * px * 1.25), letra)
+            p.restore()
+        t = entre((self.t - 0.13) / 0.34, 0.0, 1.0)
         if t <= 0:
             return
+        r = px * 0.083
+        alto = cae(t) * px * 0.95 if t < 1 else cae(entre(self._bota * 1.2 - 0.1, 0.0, 1.0) * 1.46 - 0.46) * px * 0.5 \
+            if self._bota < 1 else 0.0
+        achata = max(0.0, 1 - alto / (px * 0.05)) * 0.22 * (1 if 0 < t < 1 or self._bota < 1 else 0)
+        c = QPointF(x + m.horizontalAdvance("Listo") + r * 1.25, base - r * (1 - achata) - alto)
         p.save()
-        if t < 1:
-            p.setClipRect(QRectF(-px, base - px * 1.02, self.width() + 2 * px, px * 1.32))
-        p.drawText(QPointF(x, base + (1 - t) * px * 1.3), texto)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(estilo.MANGO))
+        p.drawEllipse(c, r * (1 + achata), r * (1 - achata))
         p.restore()
 
     def paintEvent(self, e):
@@ -59,7 +84,7 @@ class _Listo(QWidget):
         y = max(0.0, (self.height() - grande * 1.12 - lado * 1.2) * 0.42)
         p.setPen(QColor("white"))
         p.setFont(estilo.letra(grande, 600, -0.035))
-        self._sube(p, -grande * 0.03, y + grande * 0.86, grande, "Listo.", 0.0)
+        self._palabra(p, -grande * 0.03, y + grande * 0.86, grande)
         y += grande * 1.3
         # la hoja vuela y cae dentro del globo de WhatsApp
         globo = QRectF(0, y, lado, lado)
@@ -108,6 +133,74 @@ class _Listo(QWidget):
         p.end()
 
 
+class _Visor(QWidget):
+    """Mientras se arrastra una captura por encima, la página es un visor: cuatro esquinas mango que respiran. Al soltarla se
+    cierran sobre el mouse."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.t, self.fase, self.k, self.cierra = 0.0, 0.0, 1.0, None
+        self._reloj = QTimer(self)
+        self._reloj.setInterval(24)
+        self._reloj.timeout.connect(self._respirar)
+        self.hide()
+
+    def mostrar(self, si):
+        def paso(v):
+            antes = self._zona()
+            self.t = v
+            self.update(antes.united(self._zona()))
+
+        def fin():
+            if not si:
+                self._reloj.stop()
+                self.hide()
+        if si:
+            self.k = self.parentWidget().k
+            self.setGeometry(self.parentWidget().rect())
+            self.cierra = None
+            self.show()
+            self.raise_()
+            if estilo.ANIMAR:
+                self._reloj.start()
+        elif self.isVisible():
+            self.cierra = QPointF(self.mapFromGlobal(QCursor.pos()))
+        estilo.animar(self, "_ani", self.t, float(si), 380 if si else 240, paso, QEasingCurve.OutBack if si else QEasingCurve.InCubic, fin)
+
+    def _respirar(self):
+        antes = self._zona()
+        self.fase = (self.fase + 0.024 / 1.1) % 1.0
+        self.update(antes.united(self._zona()))
+
+    def _esquinas(self):
+        """[(punto, hacia dónde en x, hacia dónde en y)], el largo y el grueso de los trazos."""
+        k, t = self.k, self.t
+        d = (30 + 7 * math.sin(2 * math.pi * self.fase)) * k + 70 * k * (1 - t) * (self.cierra is None)
+        r = QRectF(self.rect()).adjusted(d, 48 + d * 0.6, -d, -d)
+        if self.cierra is not None:                        # se cierra sobre donde se soltó
+            c = QRectF(self.cierra.x() - 80 * k, self.cierra.y() - 80 * k, 160 * k, 160 * k)
+            r = entre_rect(c, r, t)
+        return [(QPointF(x, y), sx, sy) for x, y, sx, sy in ((r.left(), r.top(), 1, 1), (r.right(), r.top(), -1, 1),
+                                                             (r.left(), r.bottom(), 1, -1), (r.right(), r.bottom(), -1, -1))], 96 * k, 9 * k
+
+    def _zona(self):
+        zona, (puntos, largo, g) = QRegion(), self._esquinas()
+        for c, sx, sy in puntos:
+            zona += QRectF(min(c.x(), c.x() + sx * largo) - g, min(c.y(), c.y() + sy * largo) - g, largo + 2 * g, largo + 2 * g).toAlignedRect()
+        return zona
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        puntos, largo, g = self._esquinas()
+        p.setPen(QPen(estilo.alfa(estilo.MANGO, round(255 * entre(self.t, 0.0, 1.0))), g, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(Qt.NoBrush)
+        for c, sx, sy in puntos:
+            p.drawPolyline([QPointF(c.x() + sx * largo, c.y()), c, QPointF(c.x(), c.y() + sy * largo)])
+        p.end()
+
+
 class PaginaFrase(QWidget):
     volver = Signal()
     titulo_cambiado = Signal()
@@ -126,7 +219,10 @@ class PaginaFrase(QWidget):
         self.listo = _Listo(self)
         self.listo.hide()
         self.fiesta = Fiesta(self)
+        self.foto, self.visor = Foto(self), _Visor(self)
         self.boton = Boton("", parent=self)
+        self.boton.medido.connect(self._alinear)
+        self._subido = 1.0               # los botones al entrar: 0 abajo, 1 en su sitio
         self.b_ver = Boton("Ver comprobante", "suave", parent=self, dibujo="ojo")      # solo en ventanas angostas
         self.b_ver.clicked.connect(lambda: self.ver_comprobante(not self.viendo))
         self.b_ver.hide()
@@ -136,6 +232,8 @@ class PaginaFrase(QWidget):
         self.b_cal.hide()
         self.generando = False           # desde que se toca el botón hasta que quedó guardado (o falló)
         self._fecha_activa = None
+        self._marca_t, self.sin_marca = 1.0, False      # el dibujo enorme del fondo: 0 abajo, 1 en su sitio
+        self.vida = Vida(self, self._quienes)
         self.secundarios = []            # los botones suaves que se ven ahora
         self.ayuda = ""
         QApplication.instance().focusChanged.connect(self._foco)
@@ -149,12 +247,41 @@ class PaginaFrase(QWidget):
     def paintEvent(self, e):
         p = QPainter(self)
         p.fillRect(self.rect(), QColor(self.color))
+        if not self.sin_marca:
+            donde, tenue = self.marca_fondo()
+            p.setOpacity(tenue * self._marca_t)
+            p.drawPixmap(donde.topLeft() + QPointF(0, 120 * self.k * (1 - self._marca_t)),
+                         marca(self.que_celebra(), round(donde.width()), self.devicePixelRatioF()))
+            p.setOpacity(1.0)
         if self.ayuda and self.estado == "frase" and not (self.angosta and self.viendo):
             izq = max([b.geometry().right() for b in [self.boton, self.b_ver, self.b_cal, *self.secundarios]
                        if b.isVisible()] or [0])
             r = QRectF(izq + 26 * self.k, self.boton.y(), self._fin_texto() - izq - 26 * self.k, self.boton.height())
             self._pintar_ayuda(p, r)
         p.end()
+
+    def que_celebra(self):
+        """El dibujo de su evento."""
+        return "boda"
+
+    def marca_fondo(self):
+        """(rectángulo, opacidad) del dibujo enorme del fondo: asoma abajo, entre la frase y el comprobante."""
+        lado = min(self.height() * 0.98, self.width() * (0.8 if self.angosta else 0.5))
+        x = self.x0 + self.ancho_texto * (0.92 if self.angosta else 0.8)
+        return QRectF(x - lado / 2, self.height() * 0.73 - lado / 2, lado, lado), 0.055
+
+    def _quienes(self):
+        """A quién le toca hacer su gesto ahora: los dibujos de la frase, los renglones que faltan y el botón."""
+        if self.generando or self.angosta and self.viendo:
+            return []
+        boton = [self.boton.brillar] if self.boton.isVisible() and self.boton.listo else []
+        if self.estado == "listo":
+            return [self.listo.gesto, *boton]
+        if self.estado != "frase":
+            return []
+        filas = [x.gesto for i, linea in enumerate(self.frase.lineas) if self.frase.se_ve(i)
+                 for x in linea if hasattr(x, "gesto")]
+        return filas + ([self.frase.gesto] if self.frase._barras else []) + boton
 
     def _pintar_ayuda(self, p, r):
         """Una pista corta: lo que va entre corchetes se dibuja como una tecla («[Ctrl] [V]»). Si no cabe, no se pone."""
@@ -258,14 +385,37 @@ class PaginaFrase(QWidget):
         self.secundarios = self._secundarios()
         for b in self._todos_secundarios():
             b.setVisible(b in self.secundarios)
-        x = self.x0
+        self._alinear()
+        self.update()
+
+    def _alinear(self):
+        """Los botones, uno junto al otro."""
+        if not hasattr(self, "secundarios"):
+            return
+        solo_vista = self.angosta and self.viendo
+        x, baja = self.x0, (1 - self._subido) * 90 * self.k
         fila = [self.boton] + ([self.b_ver] if self.angosta and self.estado != "paquetes" else []) + \
                ([self.b_cal] if self._fecha_activa is not None and self.estado == "frase" and not solo_vista else []) + \
             self.secundarios
         for b in fila:
-            b.move(round(x), round(self.y_botones + (self.boton.height() - b.height()) / 2))
+            b.move(round(x), round(self.y_botones + (self.boton.height() - b.height()) / 2 + baja))
             x += b.width() + 14 * self.k
-        self.update()
+
+    def entrar(self, desde=0):
+        """Al abrirse la página: los renglones (desde ese), sus dibujos y los botones van llegando uno tras otro."""
+        self.frase.entrar(desde)
+        if not desde:                    # (si no, el dibujo del fondo ya llegó volando desde su día)
+            def sube(v):
+                self._marca_t = v
+                self.update(self.marca_fondo()[0].adjusted(0, 0, 0, 130 * self.k).toAlignedRect())
+            estilo.animar(self, "_ani_marca", 0.0, 1.0, 900, sube, QEasingCurve.OutQuart)
+
+        def paso(v):
+            self._subido = v
+            self._alinear()
+        self._subido = 0.0
+        self._alinear()
+        estilo.animar(self, "_ani_botones", -0.3, 1.0, 620, lambda v: paso(1 - (1 - max(0.0, v)) ** 4), QEasingCurve.Linear)
 
     def _secundarios(self):
         return []
@@ -290,6 +440,7 @@ class PaginaFrase(QWidget):
                and fundir(entra, True, ms + 60 if ms else 0))
         self._visibles()
         if estado == "listo" and ms:
+            self.vista.disparar()
             self.listo.entrar()
             r = self.vista.geometry() if self.vista.isVisible() else self.r_texto
             self.fiesta.lanzar(QPointF(r.center()), max(0.55, self.k), ["white", estilo.MANGO, SUAVES[self.color], estilo.TINTA])
@@ -340,6 +491,35 @@ class PaginaFrase(QWidget):
             self.setFocus()      # (al apagarse el botón, Qt pasaría el cursor al primer dato)
         self.boton.esperar(si)
         self.vista.imprimir(si)
+        self.vida.callar(3.5)
+
+    def traen_captura(self, si):
+        """La traen arrastrando por encima: la página es un visor y el teléfono de su renglón la llama."""
+        self.vida.callar()
+        self.visor.mostrar(si)
+        if si:
+            self._llamar()
+
+    def _llamar(self):
+        if self.zona.activo and self.isVisible() and estilo.ANIMAR:
+            self.d_captura.gesto()
+            QTimer.singleShot(950, self, self._llamar)
+
+    def recibir_foto(self, dibujo, ruta):
+        """La captura vuela desde donde se soltó (o desde el centro, si se pegó) hasta su renglón, y ahí se queda."""
+        self.foto.quitar()
+        pm = mini(QPixmap(ruta), 520) if ruta else QPixmap()
+        if pm.isNull():
+            return dibujo.poner(img=None)
+        if not self.isVisible() or not dibujo.isVisible() or not estilo.ANIMAR:
+            return dibujo.poner(img=pm)
+        lado = min(dibujo.width(), dibujo.height() * 0.92)
+        a = QPointF(dibujo.mapTo(self, QPoint(0, 0)))
+        a = QRectF(a.x(), a.y() + (dibujo.height() - lado) / 2, lado, lado * 0.92)
+        raton = QPointF(self.mapFromGlobal(QCursor.pos()))
+        alto = max(150.0, self.height() * 0.34)
+        c = raton if QRectF(self.rect()).contains(raton) else QPointF(self.width() * 0.5, self.height() * 0.5)
+        self.foto.lanzar(pm, QRectF(c.x() - alto / 2, c.y() - alto / 2, alto, alto), a, lambda: dibujo.poner(img=pm))
 
     def terminar(self):
         """Al cerrar la ventana a medio generar: espera a que quede guardado."""
@@ -357,9 +537,9 @@ class PaginaFrase(QWidget):
         self._poner_boton()
         aviso(self, "error", "No se guardó: toca otra vez", str(error), 9000)
 
-    def hoja(self):
-        """El comprobante que se ve, en chiquito (para que vuele a WhatsApp)."""
-        img = self.vista.pix
+    def hoja(self, pantalla=None):
+        """El comprobante que se ve, en chiquito (para que vuele a WhatsApp). pantalla: ya reducido, si se tiene."""
+        img = pantalla if pantalla is not None else self.vista.pix
         return None if img is None or img.isNull() else QPixmap.fromImage(
             img.scaled(420, 420, Qt.KeepAspectRatio, Qt.SmoothTransformation))
 

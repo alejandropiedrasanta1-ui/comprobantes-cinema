@@ -1,13 +1,14 @@
 """La vista del comprobante: se dibuja sola mientras se escribe (en un hilo) y tiene zoom.
 
 Rueda del mouse: zoom hacia el puntero · arrastrar: moverse · doble clic: ajustar / 200 %."""
+import math
 import threading
 import time
 import traceback
 
 from PySide6.QtCore import (QAbstractAnimation, QEasingCurve, QEvent, QObject, QPointF, QRectF, Qt, QTimer,
                             QVariantAnimation, Signal, Slot)
-from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPixmap
+from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 from qfluentwidgets import SmoothScrollArea
 
@@ -40,6 +41,12 @@ class _Lienzo(QWidget):
         self._entrada = 1.0    # 0 → 1: la primera imagen sube y aparece
         self.banda = None      # 0 → 1: por dónde va la luz mientras se genera (None: no se está generando)
         self._imprimiendo = False
+        self._foco = self._flash = 0.0      # las esquinas de la cámara que enfocan, y el flash al quedar listo
+
+    def vaciar(self):
+        self.pm = self.fuente = None
+        self._entrada = 0.0
+        self.update()
 
     def escalar(self, ancho, alto):
         """Un cuadro del zoom animado: solo cambia el tamaño en pantalla y dibuja la imagen original
@@ -57,7 +64,7 @@ class _Lienzo(QWidget):
         tam = pm.deviceIndependentSize().toSize()
         self.resize(tam.width() + 2 * m, tam.height() + 2 * m)
         if anterior is None:
-            estilo.animar(self, "_ani_e", 0.0, 1.0, 420, self._paso_e, QEasingCurve.OutCubic)
+            estilo.animar(self, "_ani_e", 0.0, 1.0, 520, self._paso_e, QEasingCurve.OutQuart)
         else:
             self.update()
 
@@ -132,7 +139,12 @@ class _Lienzo(QWidget):
         r = QRectF(m, m, self.width() - 2 * m, self.height() - 2 * m)
         if self._entrada < 1:
             p.setOpacity(self._entrada)
-            p.translate(0, 14 * (1 - self._entrada))
+            p.translate(0, 46 * (1 - self._entrada))
+        if self._flash > 0:                  # el golpe de la cámara: se encoge un poquito y regresa
+            k = 1 - 0.05 * math.sin(math.pi * min(1.0, self._flash * 1.25))
+            p.translate(self.width() / 2, self.height() / 2)
+            p.scale(k, k)
+            p.translate(-self.width() / 2, -self.height() / 2)
         if self.escalando:   # zoom animándose: el tamaño cambia en cada cuadro (sombra estirada del molde)
             self._sombra_estirada(p)
         else:
@@ -150,11 +162,36 @@ class _Lienzo(QWidget):
             luz.setColorAt(0.9, QColor(255, 201, 61, 105))
             luz.setColorAt(1, QColor(255, 255, 255, 235))
             p.fillRect(QRectF(r.left(), y - h, r.width(), h + 3), luz)
+            p.setClipping(False)
+        if self._foco > 0:                   # el visor: cuatro esquinas que se cierran sobre el papel
+            d, largo = 16 + 34 * (1 - self._foco), min(r.width(), r.height()) * 0.11
+            c = r.adjusted(d, d, -d, -d)
+            p.setPen(QPen(QColor(255, 201, 61, round(255 * min(1.0, self._foco * 2))), 5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.setBrush(Qt.NoBrush)
+            for x, y, sx, sy in ((c.left(), c.top(), 1, 1), (c.right(), c.top(), -1, 1),
+                                 (c.left(), c.bottom(), 1, -1), (c.right(), c.bottom(), -1, -1)):
+                p.drawPolyline([QPointF(x + largo * sx, y), QPointF(x, y), QPointF(x, y + largo * sy)])
+        if self._flash > 0:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(255, 255, 255, round(240 * self._flash ** 1.6)))
+            p.drawRect(r)
         p.end()
+
+    def disparar(self):
+        """La foto: un flash y ya está."""
+        def paso(v):
+            self._flash = v
+            self.update()
+        estilo.animar(self, "_ani_flash", 1.0, 0.0, 520, paso, QEasingCurve.OutQuad)
 
     def imprimir(self, si):
         """La luz va y viene hasta que se le dice que ya; termina la pasada que lleva."""
         self._imprimiendo = si
+
+        def enfocar(v):
+            self._foco = v
+            self.update()
+        estilo.animar(self, "_ani_foco", self._foco, float(si), 520 if si else 160, enfocar, QEasingCurve.OutBack if si else QEasingCurve.OutCubic)
         if si and self.banda is None:
             self._pasada()
 
@@ -324,11 +361,18 @@ class Vista(QWidget):
     def isRunning(self):
         return self._motor.isRunning()
 
+    def vaciar(self):
+        """Sin comprobante hasta que llegue el siguiente, que entra subiendo (no se ve el del cliente anterior)."""
+        self.lienzo.vaciar()
+        self.pix, self.hay = None, False
+
     def dibujar(self):
         self.temporizador.stop()
         self.tope.stop()
         if self.fija:
             return
+        if estilo.falta_turno():        # algo grande se está moviendo: dibujar ahora lo trabaría
+            return self.temporizador.start(estilo.falta_turno())
         if self.ocupada:
             self.pendiente = True
             return
@@ -382,6 +426,9 @@ class Vista(QWidget):
     def imprimir(self, si):
         """Mientras se genera el comprobante (ver _Lienzo.imprimir)."""
         self.lienzo.imprimir(si)
+
+    def disparar(self):
+        self.lienzo.disparar()
 
     def parar(self):
         self._motor.parar()

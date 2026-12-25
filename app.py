@@ -3,8 +3,8 @@ import sys
 import threading
 import traceback
 
-from PySide6.QtCore import QLibraryInfo, QLocale, QRect, Qt, QTimer, QTranslator
-from PySide6.QtGui import QColor, QIcon, QKeySequence, QShortcut
+from PySide6.QtCore import QCoreApplication, QEvent, QLibraryInfo, QLocale, QPoint, QPointF, QRect, QRectF, Qt, QTimer, QTranslator
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import QApplication, QLineEdit
 
 # Fluent-Widgets carga numpy (≈0,1 s) solo para su efecto «acrílico», que este programa no usa y el instalador
@@ -40,8 +40,9 @@ import puente_reservas
 import reservas
 import respaldo
 import rutas
+from paneles import cerrar_paneles
 from piezas import Menu, Telon
-from ui_agenda import AgendaInterface
+from ui_agenda import AgendaInterface, actores
 from ui_ajustes import AjustesInterface, aplicar_tema
 from ui_cliente import ClienteInterface
 from ui_nuevo import NuevoInterface
@@ -128,9 +129,9 @@ class Ventana(MSFluentWindow):
         self.stackedWidget.setCurrentWidget(pagina, popOut=False)
         self._poner_menu()
 
-    def _poner_menu(self):
-        """El menú y los botones de la ventana, según el color de la pantalla."""
-        p = self.actual()
+    def _poner_menu(self, p=None):
+        """El menú y los botones de la ventana, según el color de la pantalla (o de la que está por llegar)."""
+        p = p or self.actual()
         dia = p in (self.nuevo, self.cliente)
         self.menu.poner(None if dia else p.objectName(), p.titulo() if dia else None, dia)
         color = QColor("white") if dia else estilo.c("texto")
@@ -145,67 +146,143 @@ class Ventana(MSFluentWindow):
                     b.setPressedBackgroundColor(estilo.alfa(color, 60))
 
     def _ir_a(self, clave):
-        self.switchTo({"agenda": self.agenda, "paquetes": self.paquetes, "ajustes": self.ajustes}[clave])
+        """Entre las pantallas principales: una se va de lado y la otra llega."""
+        paginas = {"agenda": self.agenda, "paquetes": self.paquetes, "ajustes": self.ajustes}
+        orden, de, a = list(paginas.values()), self.actual(), paginas[clave]
+        if a is de or self.telon.ocupado():
+            return
+        cerrar_paneles(self)
+        if de not in orden or not self.isVisible():
+            return self.switchTo(a)
+        antes, viva = de.grab(), estilo.ANIMAR and hasattr(a, "preparar")
+        if viva:
+            a.preparar()                  # llega sin sus dibujos…
+        self.switchTo(a)
+        self._asentar()
+        self.telon.pasar(antes, a.grab(), 1 if orden.index(a) > orden.index(de) else -1,
+                         a.entrar if viva else lambda: None)          # …que saltan uno tras otro
+
+    @staticmethod
+    def _asentar():
+        """Termina de acomodar la pantalla que llega antes de tomarle la foto (al cambiar de columnas pide otra vuelta)."""
+        for _ in range(5):
+            QCoreApplication.sendPostedEvents(None, QEvent.LayoutRequest)
+
+    def _origen(self):
+        """Dónde empieza la página dentro de la ventana."""
+        return QPointF(self.actual().mapTo(self, QPoint(0, 0)))
 
     def _abrir_nuevo(self, centro=None):
-        """La frase se abre en círculo desde la columna mango."""
-        if self.telon.ocupado() or self.actual() is self.nuevo:
+        """La página se abre en círculo desde la columna mango."""
+        if self.telon.ocupado() or self.actual() is self.nuevo or getattr(self.actual(), "generando", False):
             return
+        cerrar_paneles(self)
         if self.nuevo.ultimo:             # el anterior ya se generó: uno nuevo
             self.nuevo.limpiar()
         if centro is None or self.actual() is not self.agenda:
-            centro = self.rect().center()
+            centro = QPointF(self.rect().center())
         else:
-            centro = self.agenda.mapTo(self, centro.toPoint())
+            centro = QPointF(centro) + self._origen()
+        fondo = self.actual().grab()
+        if not self.nuevo.nombre_borrador():
+            self.nuevo.vista.vaciar()
+        self._poner_menu(self.nuevo)
 
         def abrir():
             self.switchTo(self.nuevo)
             self.nuevo.al_abrir()
-        self.telon.circulo(self.nuevo.color, centro, abrir)
+        self.telon.circulo(fondo, self.nuevo.color, centro, abrir)
 
     def _abrir_cliente(self, c, rect):
-        """El día tocado crece hasta llenar la ventana."""
+        """El día tocado crece hasta ser su página, y su nombre, su barra y su dibujo vuelan a su sitio."""
         if self.telon.ocupado():
             return
-        self.agenda.tira.sin_contenido = c.id
-        self.agenda.tira.update()
+        tira, pagina, r = self.agenda.tira, self.cliente, QRectF(rect).translated(self._origen())
+        pagina.resize(self.agenda.size())
+        pagina.vista.vaciar()
+        pagina.poner(c)
+        de, a = tira.partes(c, r), pagina.partes()
+        vuelan = actores(c.evento, de, a, self.devicePixelRatioF()) if de.dibujo is not None else []
+        tira.sin_contenido = c.id
+        fondo = self.agenda.grab()
+        self._poner_menu(pagina)
 
         def abrir():
-            self.cliente.poner(c)
-            self.switchTo(self.cliente)
-            self.cliente.al_abrir()
-            self.agenda.tira.sin_contenido = None
-        self.telon.abrir(estilo.color_evento(c.evento), rect.translated(self.agenda.mapTo(self, self.agenda.rect().topLeft())),
-                         30 * self.agenda.tira.k, abrir)
+            self.switchTo(pagina)
+            pagina.al_abrir(volando=bool(vuelan) and estilo.ANIMAR)
+            tira.sin_contenido = None
+        self.telon.abrir(fondo, estilo.color_evento(c.evento), r, 30 * tira.k, de.fecha if vuelan else de.todo, vuelan, abrir)
 
     def volver(self):
         """La página se encoge hasta ser su día en la agenda."""
         p = self.actual()
         if self.telon.ocupado() or p not in (self.nuevo, self.cliente) or p.generando:
             return
+        cerrar_paneles(self)
         hecho = p is self.nuevo and bool(p.ultimo)
         if p is self.nuevo:
             quien = p.cliente_id if hecho else None
         else:
-            quien = p.cliente.id if p.cliente else None
+            quien = p.cliente.id if p.cliente else p.borrado.id if p.borrado else None
         self.agenda.poner_borrador("" if hecho or p is self.cliente and not self.nuevo.nombre_borrador()
                                    else self.nuevo.nombre_borrador())
+        # la foto de la página tapa todo mientras debajo se prepara la agenda
+        o, foto, color, tira = self._origen(), p.grab(), p.color, self.agenda.tira
+        de = p.partes() if p is self.cliente and p.cliente and p.estado == "frase" and p.frase.isVisible() else None
+        self.telon.cubrir(foto)
+        try:
+            self._encoger(p, foto, color, o, de, quien, hecho, p is self.cliente and p.borrado is not None)
+        except Exception:
+            tira.sin_contenido, self.agenda.espera = None, False
+            self.telon.quitar()
+            raise
 
-        def destino():
-            r = self.agenda.preparar_vuelta(quien)
-            self.agenda.tira.sin_contenido = quien
-            if r is None and p is self.nuevo:
-                r = self.agenda.nuevo.geometry()       # a medias: se guarda en la columna de la derecha
-            return None if r is None else r.translated(self.agenda.mapTo(self, self.agenda.rect().topLeft()))
+    def _encoger(self, p, foto, color, o, de, quien, hecho, borrado):
+        """(volver) p: la página; foto: cómo se veía; de: dónde estaba lo que vuela; quien: el id de su día; borrado: ese
+        cliente ya no existe (la página regresa a su día, y ahí el día se encoge y los demás se juntan)."""
+        tira = self.agenda.tira
+        self.agenda.espera = borrado and estilo.ANIMAR          # todavía no se relee: el día sigue ahí para recibirla
+        self.switchTo(self.agenda)
+        r = self.agenda.preparar_vuelta(None if borrado and not estilo.ANIMAR else quien)      # (sin animar, ya no hay a dónde volver)
+        vuelan, entra, color_final = [], None, None
+        if r is not None:
+            r = QRectF(r).translated(o)
+            c = next(x for x in tira.clientes if x.id == quien)
+            a = tira.partes(c, r)
+            if de is not None and a.dibujo is not None:
+                vuelan = actores(c.evento, de, a, self.devicePixelRatioF())
+            entra = a.fecha if vuelan else a.todo
+        elif p is self.nuevo:
+            r = QRectF(self.agenda.nuevo.geometry()).adjusted(0, tira.AIRE, 0, 0).translated(o)
+            color_final = estilo.MANGO               # a medias: se guarda en la columna de la derecha
+            entra = lambda p, r=r: self.agenda.nuevo.contenido(p, r)
+        if vuelan:
+            self.telon.encima = self._sin(p, color)
+        tira.sin_contenido = quien
+        fondo = self.agenda.grab()
 
         def llegar():
-            self.agenda.tira.sin_contenido = None
+            tira.sin_contenido, self.agenda.espera = None, False
             self.agenda.terminar_vuelta(quien)
+            if borrado:
+                self.agenda.refrescar()
             if not self.agenda.buscar.hasFocus():        # (se volvió con Ctrl+F: ya se está buscando)
-                self.agenda.tira.setFocus()
+                tira.setFocus()
             if hecho:
                 self.nuevo.limpiar()
-        self.telon.cerrar(p.color, lambda: self.switchTo(self.agenda), destino, 30 * self.agenda.k, llegar)
+        self.telon.cerrar(fondo, color, r, 30 * self.agenda.k, entra, vuelan, llegar, color_final)
+
+    @staticmethod
+    def _sin(pagina, color):
+        """La foto de la página sin lo que va a volar (el fondo es liso: se tapa con su color)."""
+        pagina.sin_marca = True
+        sin = pagina.grab()
+        pagina.sin_marca = False
+        f = pagina.frase
+        p = QPainter(sin)
+        p.fillRect(QRectF(f.x() - 4, f.y() - 4, f.width() + 8, pagina.medidor.geometry().bottom() + 8), QColor(color))
+        p.end()
+        return sin
 
     def _iniciar_puente(self):
         threading.Thread(target=motor.calentar, daemon=True).start()
@@ -308,6 +385,7 @@ class Ventana(MSFluentWindow):
     def _nuevo(self):
         if getattr(self.actual(), "generando", False):
             return
+        cerrar_paneles(self)
         if self.actual() is self.nuevo:
             self.nuevo.limpiar()
             self.nuevo.al_abrir()
@@ -319,10 +397,12 @@ class Ventana(MSFluentWindow):
             if self.actual().generando:
                 return
             self.volver()
+        cerrar_paneles(self)
         self.switchTo(self.agenda)
         self.agenda.enfocar_busqueda()
 
     def _generar(self):
+        cerrar_paneles(self)
         if self.actual() in (self.nuevo, self.cliente) and not self.telon.ocupado():
             self.actual().generar()
 

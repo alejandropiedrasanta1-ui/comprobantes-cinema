@@ -2,8 +2,8 @@
 de piezas al terminar un comprobante."""
 import math
 
-from PySide6.QtCore import QEasingCurve, QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPen
+from PySide6.QtCore import QEasingCurve, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QBrush, QColor, QFontMetricsF, QPainter, QPainterPath, QPen, QRegion, QTransform
 from PySide6.QtWidgets import QAbstractButton, QGraphicsOpacityEffect, QWidget
 
 import estilo
@@ -39,8 +39,11 @@ def fundir(w, mostrar, ms=200, al_terminar=None):
 class Boton(QAbstractButton):
     """Botón redondeado. tipo «mango»: la acción principal; «suave»: las demás; «peligro»: borrar.
     Con un dibujo, los suaves son redondos y su nombre sale al señalarlos; en los otros, el dibujo va junto a la palabra.
+    Al cambiar de texto, cambia de ancho deslizándose (medido avisa, para acomodar a los de al lado).
     palomear(): se vuelve una palomita un momento (copiado, abierto…). esperar(): puntos que saltan mientras trabaja.
     Si no está listo (poner(listo=False)) se ve apagado pero se puede tocar: así lleva a lo que falta."""
+
+    medido = Signal()
 
     def __init__(self, texto, tipo="mango", px=26, sobre_color=True, parent=None, dibujo=None):
         super().__init__(parent)
@@ -48,6 +51,7 @@ class Boton(QAbstractButton):
         self.dibujo, self._palomita, self._fase = dibujo, None, 0.0
         self._t_espera = None
         self._encima = 0.0
+        self._onda, self._toque, self._brillo = 1.0, QPointF(), 1.0      # al tocarlo y cuando llama la atención
         self._pasos, self._lleno = None, 0.0      # (hechos, cuántos): en vez del texto se ven puntos que se llenan
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.TabFocus)
@@ -58,7 +62,7 @@ class Boton(QAbstractButton):
     def poner(self, texto=None, listo=None, pasos=None, dibujo=None):
         if dibujo is not None and dibujo != self.dibujo:
             self.dibujo = dibujo
-            self.resize(self.sizeHint())
+            self._crecer()
             self.update()
         if pasos != self._pasos:
             self._pasos = pasos
@@ -66,7 +70,7 @@ class Boton(QAbstractButton):
             if pasos:
                 estilo.animar(self, "_ani_pasos", self._lleno, pasos[0], 260, self._llenar)
             self.updateGeometry()
-            self.resize(self.sizeHint())
+            self._crecer()
         if listo is not None and listo != self.listo:
             self.listo = listo
             self.update()
@@ -76,10 +80,53 @@ class Boton(QAbstractButton):
             if self._redondo():
                 self.setToolTip(texto)
             self.updateGeometry()
-            self.resize(self.sizeHint())
+            self._crecer()
 
     def _redondo(self):
         return bool(self.dibujo) and self.tipo == "suave"
+
+    def mousePressEvent(self, e):
+        super().mousePressEvent(e)
+        if self.isDown():
+            self._toque = e.position()
+
+            def paso(v):
+                self._onda = v
+                self.update()
+            estilo.animar(self, "_ani_onda", 0.0, 1.0, 420, paso, QEasingCurve.OutCubic)
+
+    def brillar(self):
+        """Una luz lo cruza (y su dibujo hace su gesto): esto es lo que sigue."""
+        if self.isDown() or not self.isEnabled() or self._t_espera is not None:
+            return
+        base = self._encima
+
+        def paso(v):
+            self._brillo = v
+            self._encima = max(base, math.sin(math.pi * v))
+            self.update()
+        estilo.animar(self, "_ani", 0.0, 1.0, 950, paso, QEasingCurve.InOutSine, lambda: self._paso(float(self.underMouse())))
+
+    def _luces(self, p, r, tinta):
+        """La onda desde donde se tocó y la luz que cruza."""
+        if self._onda >= 1 and not (0 < self._brillo < 1 and self.tipo == "mango"):
+            return
+        camino = QPainterPath()
+        camino.addRoundedRect(r, r.height() / 2, r.height() / 2)
+        p.save()
+        p.setClipPath(camino)
+        p.setPen(Qt.NoPen)
+        if self._onda < 1:
+            p.setBrush(estilo.alfa(tinta, round(46 * (1 - self._onda))))
+            radio = r.width() * 1.05 * self._onda
+            p.drawEllipse(self._toque, radio, radio)
+        if 0 < self._brillo < 1 and self.tipo == "mango":
+            h = r.height()
+            x = r.left() - h * 1.6 + (r.width() + h * 2.6) * self._brillo
+            p.setBrush(QColor(255, 255, 255, 120))
+            p.drawPolygon([QPointF(x + h * 0.55, r.top()), QPointF(x + h * 1.05, r.top()),
+                           QPointF(x + h * 0.5, r.bottom()), QPointF(x, r.bottom())])
+        p.restore()
 
     def palomear(self):
         """Ya quedó: el dibujo se vuelve una palomita y al rato regresa."""
@@ -109,6 +156,21 @@ class Boton(QAbstractButton):
     def _saltar(self):
         self._fase += 0.016
         self.update()
+
+    def _crecer(self):
+        """Al ancho que pide lo que dice ahora: deslizándose si se está viendo."""
+        meta = self.sizeHint()
+        if not self.isVisible() or meta.height() != self.height() or abs(meta.width() - self.width()) < 3:
+            ani = getattr(self, "_ani_ancho", None)
+            if ani is not None:
+                ani.stop()
+            self.resize(meta)
+            return self.medido.emit()
+
+        def paso(w):
+            self.resize(round(w), self.height())
+            self.medido.emit()
+        estilo.animar(self, "_ani_ancho", self.width(), meta.width(), 260, paso)
 
     def _llenar(self, v):
         self._lleno = v
@@ -169,6 +231,7 @@ class Boton(QAbstractButton):
         p.setPen(Qt.NoPen)
         p.setBrush(fondo)
         p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
+        self._luces(p, r, tinta)
         if self.hasFocus():
             p.setPen(QPen(blanco if self.sobre_color else estilo.c("texto"), 2))
             p.setBrush(Qt.NoBrush)
@@ -239,22 +302,34 @@ class Fiesta(QWidget):
         self.raise_()
 
         def paso(v):
+            zona = self._zona()
             self.s = v
-            self.update()
+            self.update(zona.united(self._zona()))      # (solo donde hay piezas: lo demás no se vuelve a pintar)
         estilo.animar(self, "_ani", 0.0, self.DURA / 1000, self.DURA, paso, QEasingCurve.Linear, self.hide)
+
+    def _piezas(self):
+        """(número, x, y, lado) de las que se ven en este momento."""
+        s, k = self.s, self.k
+        for i in range(30):
+            v, a = (430 + (i * i * 61 + i * 173) % 980) * k, math.radians(-90 + (i * i * 29 + i * 71) % 150 - 75)
+            y = self.centro.y() + math.sin(a) * v * s + 1050 * k * s * s
+            lado = (24 + (i % 3) * 7) * k * entre(s * 9, 0.0, 1.0)
+            if y <= self.height() + lado * 2:
+                yield i, self.centro.x() + math.cos(a) * v * s, y, lado
+
+    def _zona(self):
+        zona = QRegion()
+        for _, x, y, lado in self._piezas():
+            m = lado * 0.95 + 3
+            zona += QRect(int(x - m), int(y - m), int(2 * m) + 2, int(2 * m) + 2)
+        return zona
 
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.setPen(Qt.NoPen)
-        s, k = self.s, self.k
-        for i in range(30):
-            v, a = (430 + (i * i * 61 + i * 173) % 980) * k, math.radians(-90 + (i * i * 29 + i * 71) % 150 - 75)
-            x = self.centro.x() + math.cos(a) * v * s
-            y = self.centro.y() + math.sin(a) * v * s + 1050 * k * s * s
-            lado = (24 + (i % 3) * 7) * k * entre(s * 9, 0.0, 1.0)
-            if y > self.height() + lado * 2:
-                continue
+        s = self.s
+        for i, x, y, lado in self._piezas():
             p.save()
             p.translate(x, y)
             p.rotate((i * 31 + (1 if i % 2 else -1) * 260 * s) % 360)
@@ -272,100 +347,194 @@ class Fiesta(QWidget):
 
 
 class Telon(QWidget):
-    """Una cortina del color del evento sobre toda la ventana: el día tocado crece hasta llenarla (abrir), la
-    página cerrada se encoge hasta ser su día (cerrar) y «Nuevo comprobante» se abre en círculo (circulo)."""
-    ABRE, CIERRA, FUNDE = 380, 400, 190
+    """Lo que se mueve entre pantallas, por encima de todo: el día tocado crece hasta ser su página (abrir) y la página se
+    encoge hasta ser su día (cerrar), con su nombre, su barra y su dibujo volando de un lugar a otro (vuelo.py); «Nuevo
+    comprobante» se abre en círculo (circulo); entre Agenda, Paquetes y Ajustes se pasa de lado (pasar); y el tema cambia
+    en círculo (destapar).
+
+    Trabaja sobre fotos de las pantallas y es opaca: mientras se mueve, lo de abajo no se vuelve a pintar."""
+    ABRE, CIERRA, PASA = 470, 480, 340
 
     def __init__(self, ventana):
         super().__init__(ventana)
-        self.color = QColor(estilo.BODA)
-        self.caja, self.radio, self.alfa, self.circ = QRectF(), 0.0, 1.0, None
+        self.setAttribute(Qt.WA_OpaquePaintEvent)
+        self._limpiar()
         self.hide()
+
+    def _limpiar(self):
+        self.fondo = self.encima = self.color_final = None      # fotos: lo que queda debajo y lo que se va
+        self.color, self.actores, self.u = QColor(estilo.BODA), [], 0.0
+        self.caja, self.radio, self.circ, self.lado, self.hueco = None, 0.0, None, 0, False
 
     def ocupado(self):
         return self.isVisible()
 
-    def _todo(self):
-        return QRectF(self.rect())
+    def quitar(self):
+        """La ventana queda a la vista ya (si algo falló a medio camino, que no se quede tapada)."""
+        ani = getattr(self, "_ani", None)
+        if ani is not None:
+            ani.stop()
+        self.hide()
+        self._limpiar()
 
-    def _empezar(self, color):
-        self.color, self.alfa, self.circ = QColor(color), 1.0, None
+    def _empezar(self, ms):
+        estilo.reservar(ms + 60)
         self.setGeometry(self.parentWidget().rect())
         self.raise_()
         self.parentWidget().titleBar.raise_()
         self.show()
 
-    def _hacia(self, a, b, ra, rb, ms, fin):
-        def paso(t):
-            self.caja = QRectF(a.x() + (b.x() - a.x()) * t, a.y() + (b.y() - a.y()) * t,
-                               a.width() + (b.width() - a.width()) * t, a.height() + (b.height() - a.height()) * t)
-            self.radio = ra + (rb - ra) * t
+    def _mover(self, ms, fin, curva=None):
+        def paso(u):
+            self.u = u
             self.update()
-        estilo.animar(self, "_ani", 0.0, 1.0, ms, paso, QEasingCurve.InOutCubic, fin)
 
-    def _fundido(self, de, a, ms, fin):
-        def paso(v):
-            self.alfa = v
-            self.update()
-        estilo.animar(self, "_ani", de, a, ms, paso, QEasingCurve.Linear, fin)
+        def terminar():
+            try:
+                fin()
+            finally:
+                self.hide()
+                self._limpiar()
+        self.u = 0.0
+        self.repaint()                    # el primer cuadro ya, antes de contar el tiempo
+        estilo.animar(self, "_ani", 0.0, 1.0, ms, paso, curva or estilo.SUAVE, terminar)
 
-    def abrir(self, color, desde, radio, al_llenar):
+    # ---------- abrir ----------
+    def abrir(self, fondo, color, desde, radio, sale, actores, al_llenar):
+        """fondo: foto de la agenda; desde: el día; sale: pintar(p) lo del día que se desvanece."""
         if not estilo.ANIMAR:
             return al_llenar()
-        self._empezar(color)
-        self._hacia(QRectF(desde), self._todo(), radio, 0, self.ABRE, lambda: self._descubrir(al_llenar))
+        self._limpiar()
+        self.fondo, self.color, self.actores = fondo, QColor(color), actores
+        self.caja, self.radio, self._sale = (QRectF(desde), None), radio, sale
+        self._empezar(self.ABRE)
+        self._mover(self.ABRE, al_llenar)
 
-    def circulo(self, color, centro, al_llenar):
+    def circulo(self, fondo, color, centro, al_llenar):
         if not estilo.ANIMAR:
             return al_llenar()
-        self._empezar(color)
-        w, h = self.width(), self.height()
-        lejos = max(math.hypot(centro.x() - x, centro.y() - y) for x in (0, w) for y in (0, h))
+        self._limpiar()
+        self.fondo, self.color = fondo, QColor(color)
+        w, h = self.parentWidget().width(), self.parentWidget().height()
+        self.circ = (QPointF(centro), max(math.hypot(centro.x() - x, centro.y() - y) for x in (0, w) for y in (0, h)))
+        self._empezar(self.ABRE)
+        self._mover(self.ABRE, al_llenar, QEasingCurve.InOutCubic)
 
-        def paso(t):
-            self.circ = (QPointF(centro), lejos * t)
-            self.update()
-        estilo.animar(self, "_ani", 0.0, 1.0, self.ABRE + 40, paso, QEasingCurve.InOutCubic,
-                      lambda: self._descubrir(al_llenar))
-
-    def _descubrir(self, al_llenar):
-        """La página ya está debajo: la cortina se desvanece y se ve su contenido."""
-        self.circ, self.caja, self.radio = None, self._todo(), 0
-        al_llenar()
-        self._fundido(1.0, 0.0, self.FUNDE, self.hide)
-
-    def cerrar(self, color, al_cubrir, destino, radio, al_llegar):
-        """al_cubrir(): cambia a la agenda (tapada). destino(): el lugar del día en la ventana, o None.
-        al_llegar(): el día ya está en su lugar y se va a ver."""
+    # ---------- cerrar ----------
+    def cubrir(self, foto):
+        """Tapa la ventana con la foto de la página que se cierra, mientras debajo se prepara la agenda."""
         if not estilo.ANIMAR:
-            al_cubrir()
-            destino()
+            return
+        self._limpiar()
+        self.encima = foto
+        self._empezar(self.CIERRA)
+        self.repaint()
+
+    def cerrar(self, fondo, color, hasta, radio, entra, actores, al_llegar, color_final=None):
+        """hasta: el día donde termina (None: solo se desvanece); entra: pintar(p) lo del día que va apareciendo;
+        color_final: si no termina del color de la página (la columna mango)."""
+        if not estilo.ANIMAR:
             return al_llegar()
-        self._empezar(color)
-        self.caja, self.radio, self.alfa = self._todo(), 0, 0.0
+        self.fondo, self.color, self.actores = fondo, QColor(color), actores
+        self.color_final = color_final
+        self.caja, self.radio, self._sale = (None, QRectF(hasta) if hasta is not None else None), radio, entra
+        self._mover(self.CIERRA if hasta is not None else 220, al_llegar)
 
-        def encoger():
-            al_cubrir()
-            r = destino()
+    # ---------- de lado y en círculo al revés ----------
+    def pasar(self, antes, despues, lado, al_llegar):
+        """De una pantalla principal a otra. lado: 1 si está a la derecha en el menú, -1 si a la izquierda."""
+        if not estilo.ANIMAR:
+            return al_llegar()
+        self._limpiar()
+        self.fondo, self.encima, self.lado = despues, antes, lado
+        self._empezar(self.PASA)
+        self._mover(self.PASA, al_llegar, QEasingCurve.Linear)
 
-            def llegar():
-                al_llegar()
-                self._fundido(1.0, 0.0, self.FUNDE, self.hide)
-            if r is None:
-                llegar()
-            else:
-                self._hacia(self._todo(), QRectF(r), 0, radio, self.CIERRA, llegar)
-        self._fundido(0.0, 1.0, 130, encoger)
+    def destapar(self, antes, despues, centro, al_terminar=None):
+        """Lo nuevo se abre en círculo sobre lo de antes (cambiar de tema, o de boda a XV años)."""
+        if not estilo.ANIMAR:
+            return al_terminar and al_terminar()
+        self._limpiar()
+        w, h = self.parentWidget().width(), self.parentWidget().height()
+        self.fondo, self.encima, self.hueco = antes, despues, True
+        self.circ = (QPointF(centro), max(math.hypot(centro.x() - x, centro.y() - y) for x in (0, w) for y in (0, h)))
+        self._empezar(self.ABRE + 60)
+        self._mover(self.ABRE + 60, al_terminar or (lambda: None), QEasingCurve.InOutCubic)
 
+    def _crecido(self):
+        """(cómo está el día en este cuadro, su lugar en la agenda, t: 0 = es el día · 1 = es la página)."""
+        de, a = self.caja
+        chico, t = (de, self.u) if a is None else (a, 1 - self.u)
+        return QRectF(chico.x() * (1 - t), chico.y() * (1 - t), chico.width() + (self.width() - chico.width()) * t,
+                      chico.height() + (self.height() - chico.height()) * t), chico, t
+
+    # ---------- pintar ----------
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
+        u, w = self.u, self.width()
+        if self.hueco:                                        # destapar
+            p.drawPixmap(0, 0, self.fondo)
+            tela, dpr = QBrush(self.encima), self.encima.devicePixelRatio()
+            tela.setTransform(QTransform.fromScale(1 / dpr, 1 / dpr))
+            p.setPen(Qt.NoPen)
+            p.setBrush(tela)
+            p.drawEllipse(self.circ[0], self.circ[1] * u, self.circ[1] * u)
+            return p.end()
+        if self.lado:                                         # pasar
+            # lo de antes se va de lado y, ya sin él, llega lo nuevo (nunca se ven encimadas)
+            p.fillRect(self.rect(), estilo.c("fondo"))
+            d, corte = min(110.0, w * 0.06) * self.lado, 0.36
+            if u < corte:
+                p.setOpacity(1 - u / corte)
+                p.drawPixmap(QPointF(-d * 0.5 * u / corte, 0), self.encima)
+            else:
+                t = 1 - (1 - (u - corte) / (1 - corte)) ** 3
+                p.setOpacity(min(1.0, t * 1.5))
+                p.drawPixmap(QPointF(d * (1 - t), 0), self.fondo)
+            return p.end()
+        if self.caja is None and self.circ is None:           # cubrir
+            p.drawPixmap(0, 0, self.encima)
+            return p.end()
+        if self.caja is not None and self.caja != (None, None):
+            p.setClipRegion(QRegion(self.rect()) - QRegion(self._crecido()[0].adjusted(30, 30, -30, -30).toRect()))
+        p.drawPixmap(0, 0, self.fondo)                        # (solo lo que el día todavía no tapa)
+        p.setClipping(False)
         p.setPen(Qt.NoPen)
-        p.setBrush(estilo.alfa(self.color, round(255 * self.alfa)))
-        if self.circ:
-            p.drawEllipse(self.circ[0], self.circ[1], self.circ[1])
-        else:
-            p.drawRoundedRect(self.caja, self.radio, self.radio)
+        p.setBrush(self.color)
+        if self.circ is not None:
+            p.drawEllipse(self.circ[0], self.circ[1] * u, self.circ[1] * u)
+            return p.end()
+        de, a = self.caja
+        if a is None and de is None:                          # cerrar sin día: se desvanece la página
+            p.setOpacity(1 - u)
+            p.drawPixmap(0, 0, self.encima)
+            return p.end()
+        abre = a is None
+        r, chico, t = self._crecido()
+        radio = self.radio * (1 - t)
+        if self.color_final is not None:
+            p.setBrush(estilo.mezclar(self.color, self.color_final, min(1.0, u / 0.5)))
+        p.drawRoundedRect(r, radio, radio)
+        dura = 0.16 if self.actores else 0.4                  # (si algo vuela, los renglones se quitan antes de estorbarle)
+        if not abre and self.encima is not None and u < dura:  # la página se va
+            camino = QPainterPath()
+            camino.addRoundedRect(r, radio, radio)
+            p.save()
+            p.setClipPath(camino)
+            p.setOpacity(1 - u / dura)
+            p.drawPixmap(0, 0, self.encima)
+            p.restore()
+        visto = entre(1 - t / (0.45 if abre else 0.7), 0.0, 1.0)                 # lo propio del día (mes, número…) se va o llega con él
+        if visto > 0 and self._sale is not None:
+            p.save()
+            p.setClipRect(r)
+            p.setOpacity(visto)
+            p.translate(r.topLeft() - chico.topLeft())
+            self._sale(p)
+            p.restore()
+        for actor in self.actores:
+            actor.pintar(p, u)
         p.end()
 
 
@@ -383,6 +552,8 @@ class Menu(QWidget):
         self._senal = {}                                                            # cuánto se está señalando
         self._encima = None
         self._zonas = {}
+        self._antes, self._t = "agenda", 1.0         # de cuál a cuál va la pastilla, y por dónde
+        self._llega, self._dice = 1.0, 1.0           # lo nuevo que entra: la flecha con su día, o los dibujos · el texto
         self.setMouseTracking(True)
         self.setFixedHeight(48)
         self._medir()
@@ -390,15 +561,26 @@ class Menu(QWidget):
     def poner(self, actual=None, titulo=None, blanco=False):
         """titulo: None con las pantallas principales; el texto del día abierto si hay uno."""
         cambia = actual is not None and actual != self.actual
+        otro, dice = (titulo is None) != (self.titulo is None), titulo != self.titulo
+        if cambia:
+            self._antes = self.actual
         self.actual, self.titulo, self.blanco = actual or self.actual, titulo, blanco
         if cambia:
             de = dict(self._abre)
 
             def paso(t):
-                self._abre = {k: v + (float(k == self.actual) - v) * t for k, v in de.items()}
+                self._t = t
+                u = 1 - (1 - t) ** 3
+                self._abre = {k: v + (float(k == self.actual) - v) * u for k, v in de.items()}
                 self._medir()
                 self.update()
-            estilo.animar(self, "_ani", 0.0, 1.0, 260, paso)
+            estilo.animar(self, "_ani", 0.0, 1.0, 420, paso, QEasingCurve.Linear)
+        if otro or dice and titulo is not None:
+            def llegar(t):
+                self._llega = t if otro else 1.0
+                self._dice = t
+                self.update()
+            estilo.animar(self, "_ani_llega", 0.0, 1.0, 380, llegar, QEasingCurve.OutCubic)
         self._medir()
         self.update()
 
@@ -414,6 +596,17 @@ class Menu(QWidget):
             self._zonas["volver"] = QRectF(0, 6, 40, 36)
             x = 52 + QFontMetricsF(estilo.chica(15, 500)).horizontalAdvance(self.titulo) + 8
         self.setFixedWidth(math.ceil(x) + 2)
+
+    def _pastilla(self):
+        """El fondo del elegido: al cambiar, su borde de adelante sale primero y el de atrás lo alcanza (se estira)."""
+        a, b, t = self._zonas[self._antes], self._zonas[self.actual], self._t
+        if t >= 1 or self._antes == self.actual:
+            return b
+        rapido, lento = 1 - (1 - t) ** 4, t * t * (3 - 2 * t)
+        izq, der = (lento, rapido) if b.x() > a.x() else (rapido, lento)
+        x0, x1 = a.left() + (b.left() - a.left()) * izq, a.right() + (b.right() - a.right()) * der
+        flaca = 4 * math.sin(math.pi * t)
+        return QRectF(x0, b.top() + flaca, max(20.0, x1 - x0), b.height() - 2 * flaca)
 
     def _en(self, pos):
         return next((k for k, r in self._zonas.items() if r.contains(pos)), None)
@@ -452,14 +645,22 @@ class Menu(QWidget):
         p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
         base = QColor("white") if self.blanco else estilo.c("texto")
         opciones = self.OPCIONES if self.titulo is None else (("volver", ""),)
-        for clave, texto in opciones:
+        p.setPen(Qt.NoPen)
+        if self.titulo is None:
+            p.setBrush(estilo.alfa(base, 26))
+            r = self._pastilla().adjusted(0, 1, 0, -1)
+            p.drawRoundedRect(r, min(17, r.height() / 2), min(17, r.height() / 2))
+        for i, (clave, texto) in enumerate(opciones):
             r, a, s = self._zonas[clave], self._abre.get(clave, 0.0), self._senal.get(clave, 0.0)
-            fondo = 34 if clave == "volver" else 26 * a
+            llega = entre(self._llega * 1.4 - i * 0.2, 0.0, 1.0)          # la flecha, o los dibujos uno tras otro
             p.setPen(Qt.NoPen)
-            p.setBrush(estilo.alfa(base, round(fondo + 22 * s)))
+            p.setBrush(estilo.alfa(base, round((34 * llega if clave == "volver" else 0) + 22 * s)))
             p.drawRoundedRect(r.adjusted(0, 1, 0, -1), 17, 17)
-            dibujar(p, clave, QRectF(r.left() + 11, r.center().y() - 9, 18, 18),
-                    estilo.alfa(base, 255 if clave == "volver" else round(150 + 105 * max(a, s))), 1.0, s)
+            v = max(s, math.sin(math.pi * self._t) if clave == self.actual and self.titulo is None else 0.0)
+            lado = 18 * (0.5 + 0.5 * llega)
+            x = r.left() + 20 + (14 if clave == "volver" else 0) * (1 - llega)
+            dibujar(p, clave, QRectF(x - lado / 2, r.center().y() - lado / 2, lado, lado),
+                    estilo.alfa(base, round((255 if clave == "volver" else 150 + 105 * max(a, s)) * llega)), 1.0, v)
             if a > 0.02:
                 p.save()
                 p.setClipRect(r.adjusted(0, 0, -8, 0))
@@ -469,13 +670,14 @@ class Menu(QWidget):
                 p.restore()
         if self.titulo:
             p.setFont(estilo.chica(15, 500))
-            p.setPen(estilo.alfa(base, 225))
-            p.drawText(QRectF(52, 6, self.width(), 36), Qt.AlignLeft | Qt.AlignVCenter, self.titulo)
+            p.setPen(estilo.alfa(base, round(225 * self._dice)))
+            p.setClipRect(QRectF(0, 8, self.width(), 32))
+            p.drawText(QRectF(52, 6 + 16 * (1 - self._dice), self.width(), 36), Qt.AlignLeft | Qt.AlignVCenter, self.titulo)
         p.end()
 
 
 class Aviso(QWidget):
-    """Un aviso corto que sube desde abajo, con su dibujo. Hay uno a la vez; se toca para quitarlo."""
+    """Un aviso corto: sube una bolita con su dibujo y se despliega. Hay uno a la vez; se toca para quitarlo."""
     TIPOS = {"success": ("hecho", estilo.MANGO, estilo.TINTA), "info": ("destello", "#FFFFFF", estilo.TINTA),
              "warning": ("aviso", estilo.MANGO, estilo.TINTA), "error": ("x", estilo.ROJO, "#FFFFFF")}
     ANCHO = 470
@@ -486,7 +688,7 @@ class Aviso(QWidget):
             if otro is not self:
                 otro.hide()
                 otro.deleteLater()
-        self.tipo, self.titulo, self.texto, self.t, self.d = tipo, titulo, texto, 0.0, 0.0
+        self.tipo, self.titulo, self.texto, self.t, self.d, self.abre = tipo, titulo, texto, 0.0, 0.0, 0.0
         self.setCursor(Qt.PointingHandCursor)
         self.setAccessibleName(f"{titulo}. {texto}")
         a = QFontMetricsF(estilo.chica(16, 600)).horizontalAdvance(titulo)
@@ -519,19 +721,22 @@ class Aviso(QWidget):
             self._sitio()
 
         def dibujo(v):
-            self.d = v
+            self.d = min(1.0, v * 1.5)
+            self.abre = 1 - (1 - entre((v - 0.3) / 0.7, 0.0, 1.0)) ** 4
             self.update()
         self.show()
         self.raise_()
         estilo.animar(self, "_ani", 0.0, 1.0, 360, paso, QEasingCurve.Linear)
-        estilo.animar(self, "_ani_d", 0.0, 1.0, 620, dibujo, QEasingCurve.Linear)
+        estilo.animar(self, "_ani_d", 0.0, 1.0, 760, dibujo, QEasingCurve.Linear)
         QTimer.singleShot(ms, self, self.quitar)
 
     def quitar(self):
-        def paso(v):
-            self.t = v
+        def paso(v):                 # se recoge y baja
+            self.abre = min(self.abre, entre((v - 0.4) / 0.6, 0.0, 1.0))
+            self.t = entre(v / 0.5, 0.0, 1.0)
             self._sitio()
-        estilo.animar(self, "_ani", self.t, 0.0, 220, paso, QEasingCurve.InCubic, lambda: (self.hide(), self.deleteLater()))
+            self.update()
+        estilo.animar(self, "_ani", 1.0, 0.0, 340, paso, QEasingCurve.InOutQuad, lambda: (self.hide(), self.deleteLater()))
 
     def mousePressEvent(self, e):
         self.quitar()
@@ -540,6 +745,8 @@ class Aviso(QWidget):
         p = QPainter(self)
         p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
         r = QRectF(self.rect()).adjusted(3, 2, -3, -4)
+        w, h = 54 + (r.width() - 54) * self.abre, 54 + (r.height() - 54) * self.abre
+        r = QRectF(r.center().x() - w / 2, r.bottom() - h, w, h)
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(0, 0, 0, 26))
         p.drawRoundedRect(r.translated(0, 2.5), 27, 27)
@@ -554,10 +761,14 @@ class Aviso(QWidget):
         p.setBrush(QColor(fondo))
         p.drawEllipse(c)
         dibujar(p, nombre, c.adjusted(9, 9, -9, -9), tinta, self.d)
+        if self.abre < 0.05:
+            return p.end()
+        p.setClipRect(r.adjusted(0, 0, -14, 0))
+        p.setOpacity(self.abre)
         p.setPen(QColor("white"))
         p.setFont(estilo.chica(16, 600))
-        p.drawText(QRectF(r.left() + 60, r.top(), r.width() - 76, 54), Qt.AlignLeft | Qt.AlignVCenter,
-                   QFontMetricsF(p.font()).elidedText(self.titulo, Qt.ElideRight, r.width() - 80))
+        p.drawText(QRectF(r.left() + 60, r.top(), self.width() - 82, 54), Qt.AlignLeft | Qt.AlignVCenter,
+                   QFontMetricsF(p.font()).elidedText(self.titulo, Qt.ElideRight, self.width() - 86))
         p.setFont(estilo.chica(14, 500))
         p.setPen(QColor(255, 255, 255, 190))
         for i, t in enumerate(self._renglones):
