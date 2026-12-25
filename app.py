@@ -236,7 +236,7 @@ class Ventana(MSFluentWindow):
         pagina.vista.vaciar(en_blanco=not pagina.angosta)
         pagina.poner(c)
         de, a = tira.partes(c, r), pagina.partes()
-        vuelan = actores(c.evento, de, a, self.devicePixelRatioF()) if de.dibujo is not None else []
+        vuelan = actores(c.evento, de, a) if de.dibujo is not None else []
         hoja = self._hoja(pagina, desde=0.42)
         tira.sin_contenido = c.id
         fondo = self.agenda.grab()
@@ -291,7 +291,7 @@ class Ventana(MSFluentWindow):
                 self.telon.encima = p.grab() if vuelan else foto
                 p.vista.setVisible(not p.angosta or p.viendo)
             elif de is not None and a.dibujo is not None:
-                vuelan = actores(c.evento, de, a, self.devicePixelRatioF())
+                vuelan = actores(c.evento, de, a)
             entra = a.fecha if vuelan and de is not None else a.todo
         elif p is self.nuevo:
             r = QRectF(self.agenda.nuevo.geometry()).adjusted(0, tira.AIRE, 0, 0).translated(o)
@@ -496,9 +496,23 @@ def _sin_permiso():
     return 1
 
 
+def _la_ventana_primero():
+    """(Windows) Con DaVinci renderizando, el procesador va lleno y la ventana esperaba su turno detrás de decenas de hilos (13
+    cuadros por segundo, medido). El programa pasa un paso adelante, y dentro de él, la ventana: usa muy poco y nadie más lo nota.
+    El programa completo, no solo la ventana: si no, ella termina esperando a un hilo suyo que se quedó atrás (hasta 1,8 s)."""
+    if sys.platform == "win32":
+        import ctypes
+        k = ctypes.windll.kernel32
+        k.GetCurrentProcess.restype = k.GetCurrentThread.restype = ctypes.c_void_p
+        k.SetPriorityClass.argtypes, k.SetThreadPriority.argtypes = (ctypes.c_void_p, ctypes.c_uint), (ctypes.c_void_p, ctypes.c_int)
+        k.SetPriorityClass(k.GetCurrentProcess(), 0x8000)            # ABOVE_NORMAL_PRIORITY_CLASS
+        k.SetThreadPriority(k.GetCurrentThread(), 1)                 # THREAD_PRIORITY_ABOVE_NORMAL
+
+
 def main():
     if rutas.SIN_PERMISO:
         return _sin_permiso()
+    _la_ventana_primero()
     # El hilo de la ventana recupera Python cada 1 ms (no 5 ms) cuando un hilo de dibujo lo está usando:
     # escribir y mover el mouse siguen fluidos mientras se dibuja la vista o se guarda el comprobante.
     sys.setswitchinterval(0.001)

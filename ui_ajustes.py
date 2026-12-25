@@ -6,7 +6,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QRectF, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QFontMetricsF, QPainter
+from PySide6.QtGui import QColor, QCursor, QFontMetricsF, QPainter, QPixmap
 from PySide6.QtWidgets import QFileDialog, QWidget
 from qfluentwidgets import SmoothScrollArea, Theme, isDarkTheme, setTheme
 
@@ -22,7 +22,7 @@ from frase import HuecoMonto
 from piezas import Boton
 from vuelo import Bloque
 from ui_agenda import escala
-from ui_comun import CTRL, abrir, aviso
+from ui_comun import CTRL, abrir, aviso, en_otro_hilo
 from ui_paquetes import Titular
 from vida import Vida, gesto
 
@@ -93,7 +93,7 @@ class _Cuadro(QWidget):
         self._cambia = 1.0                      # la palabra nueva entrando: 0 abajo, 1 en su sitio
         self.sello = False                      # la nota va sobre mango: algo que conviene mirar
         self.acomodar, self.tocable, self.vive = acomodar, tocable, vive
-        self.k, self.t, self.v = 1.0, 1.0, 0.0
+        self.k, self.t, self.v, self._luz = 1.0, 1.0, 0.0, 0.0      # (_luz: se aclara al señalarlo)
         self.donde = QRectF()                   # el dibujo
         self.base = 0.0                         # la línea donde se escribe el valor
         self.ancho = 0.0                        # hasta dónde puede llegar
@@ -123,13 +123,13 @@ class _Cuadro(QWidget):
         """Lleva un dato del dibujo hasta otro valor (abrirse, juntarse…)."""
         def paso(x):
             self.datos[dato] = x
-            self.update()
+            self._mover_dibujo()
         estilo.animar(self, "_ani_" + dato, self.datos.get(dato, 0.0), float(fin), ms if self.isVisible() else 0, paso)
 
     def saltar(self, espera=0, ms=620):
         def paso(x):
             self.t = max(0.0, x)
-            self.update()
+            self._mover_dibujo()
         estilo.animar(self, "_ani_t", -espera / ms, 1.0, ms + espera, paso, QEasingCurve.Linear)
 
     def dar_vida(self, si, ms=0):
@@ -151,8 +151,17 @@ class _Cuadro(QWidget):
         if ms:
             QTimer.singleShot(ms, reloj, lambda: self._reloj is reloj and not self.underMouse() and self.dar_vida(False))
 
+    def _mover_dibujo(self):
+        """Solo se vuelve a pintar donde está el dibujo (la hoja de «Carpeta» cae desde más arriba)."""
+        m = self.donde.width() * 0.16
+        self.update(self.donde.adjusted(-m, -3.2 * m, m, m).toAlignedRect())
+
     def _paso_v(self, x):
         self.v = x
+        self._mover_dibujo()
+
+    def _senalar(self, x):
+        self.v = self._luz = x
         self.update()
 
     def gesto(self):
@@ -167,11 +176,11 @@ class _Cuadro(QWidget):
             self.dar_vida(True, 1900)
 
     def enterEvent(self, e):
-        estilo.animar(self, "_ani_v", self.v, 1.0, 260, self._paso_v)
+        estilo.animar(self, "_ani_v", self.v, 1.0, 260, self._senalar)
         self.dar_vida(True)
 
     def leaveEvent(self, e):
-        estilo.animar(self, "_ani_v", self.v, 0.0, 300, self._paso_v)
+        estilo.animar(self, "_ani_v", self.v, 0.0, 300, self._senalar)
         self.dar_vida(False)
 
     def hideEvent(self, e):
@@ -212,10 +221,32 @@ class _Cuadro(QWidget):
         if self._abajo:
             r.adjust(3, 3, -3, -3)
         p.setPen(Qt.NoPen)
-        p.setBrush(estilo.mezclar(color, "white", 0.05 * self.v if self.tocable else 0))
+        p.setBrush(estilo.mezclar(color, "white", 0.05 * self._luz if self.tocable else 0))
         p.drawRoundedRect(r, 28 * k, 28 * k)
         if self.dibujo:
             dibujar(p, self.dibujo, self.donde, blanco, self.t, self.v, **self.datos)
+        if self._cambia < 1:
+            self._escrito(p)
+        else:                                # lo escrito no cambia mientras su dibujo se mueve: se guarda ya dibujado
+            dpr = self.devicePixelRatioF()
+            clave = (self.titulo, self.valor, self.nota, self.sello, self.width(), self.height(), self.ancho, dpr)
+            if self._letras_clave != clave:
+                pm = QPixmap(math.ceil(self.width() * dpr), math.ceil(self.height() * dpr))
+                pm.setDevicePixelRatio(dpr)
+                pm.fill(Qt.transparent)
+                q = QPainter(pm)
+                q.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
+                self._escrito(q)
+                q.end()
+                self._letras, self._letras_clave = pm, clave
+            estilo.calcar(p, 0, 0, self._letras)
+        p.end()
+
+    _letras = _letras_clave = None
+
+    def _escrito(self, p):
+        """Su nombre y, abajo, cómo está."""
+        k, blanco = self.k, QColor("white")
         x = 30 * k
         p.setPen(blanco)
         p.setFont(estilo.letra(estilo.que_quepa(self.titulo, 34 * k, self.width() - 60 * k, 500), 500))
@@ -247,7 +278,6 @@ class _Cuadro(QWidget):
                 else:
                     p.setPen(estilo.alfa(blanco, 215))
                     p.drawText(QPointF(x, y), self.nota)
-        p.end()
 
 
 class AjustesInterface(QWidget):
@@ -255,6 +285,7 @@ class AjustesInterface(QWidget):
 
     def __init__(self, cfg, parent=None):
         super().__init__(parent)
+        self.setAttribute(Qt.WA_OpaquePaintEvent)
         self.setObjectName("ajustes")
         self.cfg = cfg
         # Se arma de a poco con el programa quieto (lo pide app.Ventana._armar_paginas) o, lo que falte, al entrar:
@@ -509,7 +540,7 @@ class AjustesInterface(QWidget):
 
     def paintEvent(self, e):
         p = QPainter(self)
-        p.fillRect(self.rect(), estilo.c("fondo"))
+        p.fillRect(e.rect(), estilo.c("fondo"))
         p.end()
 
     def resizeEvent(self, e):
@@ -688,13 +719,19 @@ class AjustesInterface(QWidget):
         self.cfg["carpeta_respaldo"] = carpeta
         motor.guardar_preferencia("carpeta_respaldo", carpeta)
         self._poner_respaldo()
-        n, error = respaldo.todo(self.cfg, self.cfg["carpeta_salida"])     # lo que ya existe, de una vez
-        if error:
-            aviso(self, "error", "Respaldo", error, 9000)
-        else:
-            self.b_respaldo.palomear()
-            if n:
-                aviso(self, "success", f"{n} comprobantes copiados")
+
+        def listo(r):
+            n, error = r or (0, "No se pudo copiar")
+            self.b_respaldo.esperar(False)
+            if error:
+                aviso(self, "error", "Respaldo", error, 9000)
+            else:
+                self.b_respaldo.palomear()
+                if n:
+                    aviso(self, "success", f"{n} comprobantes copiados")
+        self.b_respaldo.esperar(True)
+        donde, salida = {"carpeta_respaldo": carpeta}, self.cfg["carpeta_salida"]
+        en_otro_hilo(lambda: respaldo.todo(donde, salida), listo)      # lo que ya existe, de una vez
 
     def quitar_respaldo(self):
         self.cfg["carpeta_respaldo"] = ""

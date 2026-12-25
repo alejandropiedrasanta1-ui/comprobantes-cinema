@@ -2,15 +2,17 @@
 import re
 import subprocess
 import sys
+import threading
 import traceback
 
 from pathlib import Path
 
-from PySide6.QtCore import QMimeData, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QMimeData, QObject, Qt, QThread, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices, QImageReader
 from PySide6.QtWidgets import QApplication
 
 import motor
+import respaldo
 
 # Atajos de teclado como se escriben en cada sistema (en Mac la tecla es ⌘)
 CTRL = "⌘" if sys.platform == "darwin" else "Ctrl+"
@@ -106,6 +108,51 @@ def aviso(padre, tipo, titulo, texto="", duracion=4000):
     barra = Aviso(padre.window(), tipo, titulo, texto)
     barra.mostrar(duracion)
     return barra
+
+
+class _Mensajero(QObject):
+    """Lleva a la ventana lo que terminó en otro hilo."""
+    listo = Signal(object)
+
+    @Slot(object)
+    def hacer(self, f):
+        f()
+
+
+_mensajero = None
+
+
+def en_otro_hilo(hacer, despues=None):
+    """hacer() en un hilo aparte, para que la ventana no se trabe, y luego despues(lo que devolvió) otra vez en la ventana. Si se
+    cierra el programa, primero se termina."""
+    global _mensajero
+    if _mensajero is None:
+        _mensajero = _Mensajero()
+        _mensajero.listo.connect(_mensajero.hacer, Qt.QueuedConnection)
+
+    def correr():
+        try:
+            r = hacer()
+        except Exception:
+            traceback.print_exc()
+            r = None
+        if despues is not None:
+            try:
+                _mensajero.listo.emit(lambda: despues(r))
+            except RuntimeError:         # la ventana ya no existe
+                pass
+    threading.Thread(target=correr).start()
+
+
+def respaldar(pagina, cfg, ruta=None):
+    """La copia de seguridad (del comprobante, si se da, y del historial) sin frenar la ventana: en una memoria USB o una carpeta
+    de la nube tarda, y era justo al decir «Listo.»."""
+    donde = {"carpeta_respaldo": cfg.get("carpeta_respaldo")}
+
+    def avisar(error):
+        if error:
+            QTimer.singleShot(1500, pagina, lambda: aviso(pagina, "warning", "Respaldo", error, 9000))
+    en_otro_hilo(lambda: respaldo.guardar(donde, ruta), avisar)
 
 
 class Trabajo(QThread):

@@ -228,8 +228,11 @@ class _Lienzo(QWidget):
             p.translate(-self.width() / 2, -self.height() / 2)
         if self.escalando:   # zoom animándose: el tamaño cambia en cada cuadro (sombra estirada del molde)
             self._sombra_estirada(p)
-        else:
-            p.drawPixmap(0, 0, self._sombra())
+        else:                # (solo lo que asoma alrededor: debajo de la hoja no se ve)
+            s, w, h = self._sombra(), self.width(), self.height()
+            for franja in (QRectF(0, 0, w, m + 1), QRectF(0, h - m - 1, w, m + 1), QRectF(0, m + 1, m + 1, h - 2 * m - 2),
+                           QRectF(w - m - 1, m + 1, m + 1, h - 2 * m - 2)):
+                estilo.calcar_trozo(p, franja, s)
         if self.escalando and self.fuente is not None and not self.fuente.isNull():
             p.setRenderHint(QPainter.SmoothPixmapTransform)   # zoom animándose: la original, al vuelo
             p.drawImage(r, self.fuente, QRectF(self.fuente.rect()))
@@ -238,20 +241,17 @@ class _Lienzo(QWidget):
         elif self._barrida < 1 and (self._vieja is not None or self.en_blanco) and self._hoja >= 1:      # una luz baja y deja atrás lo nuevo
             y = r.top() + r.height() * self._barrida
             if self._vieja is not None:
-                p.drawImage(r.topLeft(), self._vieja)
+                estilo.calcar_trozo(p, QRectF(r.left(), y, r.width(), r.bottom() - y + 1), self._vieja, r.x(), r.y())
             else:
                 pintar_papel(p, r)
-            p.save()
-            p.setClipRect(QRectF(r.left(), r.top(), r.width(), y - r.top()))
-            p.drawImage(r.topLeft(), self.pm)
-            p.restore()
+            estilo.calcar_trozo(p, QRectF(r.left(), r.top(), r.width() + 1, y - r.top()), self.pm, r.x(), r.y())
             h = r.height() * 0.09
             luz = QLinearGradient(0, y - h, 0, y)
             luz.setColorAt(0, QColor(255, 201, 61, 0))
             luz.setColorAt(1, QColor(255, 201, 61, 120))
             p.fillRect(QRectF(r.left(), max(r.top(), y - h), r.width(), min(h, y - r.top())), luz)
         else:
-            p.drawImage(r.topLeft(), self.pm)
+            estilo.calcar(p, r.x(), r.y(), self.pm)
         if self.banda is not None:           # generando: una luz baja por el papel, como si se imprimiera
             p.setClipRect(r)
             y, h = r.top() + r.height() * (self.banda * 1.3 - 0.15), r.height() * 0.2
@@ -519,9 +519,7 @@ class Vista(QWidget):
 
     def mostrar(self, imagen, pantalla=None, tam=None):
         """Una imagen terminada (QImage o ruta). pantalla: la misma ya reducida a tam (hecha en otro hilo)."""
-        self.fija = True
-        for t in (self.temporizador, self.tope, self._t_nitida):
-            t.stop()
+        self.quieta_mientras()
         if not isinstance(imagen, QImage):
             imagen = QImage(str(imagen))
         if imagen.isNull():
@@ -531,6 +529,12 @@ class Vista(QWidget):
         self.hay = True
         self._poner(imagen)
         return True
+
+    def quieta_mientras(self):
+        """Viene una imagen terminada en camino: que no se dibuje nada en vivo mientras llega."""
+        self.fija = True
+        for t in (self.temporizador, self.tope, self._t_nitida):
+            t.stop()
 
     def entrar(self):
         """El comprobante que ya está sube y aparece."""

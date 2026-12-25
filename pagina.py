@@ -7,7 +7,7 @@ import traceback
 from pathlib import Path
 
 from PySide6.QtCore import QCoreApplication, QEasingCurve, QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QFontMetricsF, QPainter, QPen, QPixmap, QRegion
+from PySide6.QtGui import QColor, QCursor, QFontMetricsF, QImage, QPainter, QPen, QPixmap, QRegion
 from PySide6.QtWidgets import QApplication, QWidget
 
 import enviar
@@ -16,7 +16,7 @@ from dibujos import cae, dibujar, frena, marca, mini, salta
 from frase import Frase, HuecoFecha
 from piezas import Boton, Fiesta, entre, fundir
 from ui_agenda import escala
-from ui_comun import aviso, q
+from ui_comun import aviso, en_otro_hilo, q
 from vista import MARGEN_LIENZO, PROPORCION, Vista
 from vida import Vida
 from vuelo import Foto, entre_rect
@@ -272,6 +272,7 @@ class PaginaFrase(QWidget):
 
     def __init__(self, cfg, datos_vista, parent=None):
         super().__init__(parent)
+        self.setAttribute(Qt.WA_OpaquePaintEvent)       # (pinta todo su fondo)
         self.cfg = cfg
         self.color = estilo.BODA
         self.estado = "frase"            # «frase» o «listo» (y «paquetes» en Nuevo)
@@ -315,18 +316,40 @@ class PaginaFrase(QWidget):
         self.frase.poner_color(color, SUAVES[color])
         self.update()
 
+    def _pintar_fondo(self, p, zona):
+        """El color y el dibujo enorme. Quieto se dibuja una vez y se copia: todo lo que se mueve en la página lo tiene detrás, y
+        en cada cuadro se volvía a dibujar."""
+        dpr, (donde, tenue) = self.devicePixelRatioF(), self.marca_fondo()
+        if self.sin_marca or self._marca_t < 1:
+            p.fillRect(zona, QColor(self.color))
+            if not self.sin_marca and self._marca_t > 0:
+                p.setRenderHint(QPainter.Antialiasing)
+                marca(p, self.que_celebra(), donde.translated(0, 120 * self.k * (1 - self._marca_t)), tenue * self._marca_t)
+            return
+        clave = (self.color, self.que_celebra(), self.width(), self.height(), dpr)
+        if self._fondo_clave != clave:
+            pm = QPixmap(math.ceil(self.width() * dpr), math.ceil(self.height() * dpr))
+            pm.setDevicePixelRatio(dpr)
+            pm.fill(QColor(self.color))
+            q = QPainter(pm)
+            q.setRenderHint(QPainter.Antialiasing)
+            marca(q, self.que_celebra(), donde, tenue)
+            q.end()
+            self._fondo, self._fondo_clave = pm, clave
+        estilo.calcar_trozo(p, QRectF(zona), self._fondo)
+
+    _fondo = _fondo_clave = None
+
+    def hideEvent(self, e):
+        super().hideEvent(e)
+        self._fondo = self._fondo_clave = None        # (son varios megas: mientras no se ve, no se guarda)
+
     def paintEvent(self, e):
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor(self.color))
-        if not self.sin_marca:
-            donde, tenue = self.marca_fondo()
-            p.setOpacity(tenue * self._marca_t)
-            p.drawPixmap(donde.topLeft() + QPointF(0, 120 * self.k * (1 - self._marca_t)),
-                         marca(self.que_celebra(), round(donde.width()), self.devicePixelRatioF()))
-            p.setOpacity(1.0)
+        self._pintar_fondo(p, e.rect())
         if self.ayuda and self.estado == "frase" and not (self.angosta and self.viendo):
             izq = max([b.geometry().right() for b in [self.boton, self.b_ver, self.b_cal, *self.secundarios]
-                       if b.isVisible()] or [0])
+                       if b.isVisibleTo(self)] or [0])         # (también cuando se le toma foto ya escondida, al volver a la agenda)
             r = QRectF(izq + 26 * self.k, self.boton.y(), self._fin_texto() - izq - 26 * self.k, self.boton.height())
             self._pintar_ayuda(p, r)
         p.end()
@@ -454,6 +477,8 @@ class PaginaFrase(QWidget):
             self.listo.setVisible(self.estado == "listo" and not solo_vista)
         self.b_ver.setVisible(self.angosta and self.estado != "paquetes")
         self.b_ver.poner("Volver" if self.viendo else "Ver comprobante", dibujo="lapiz" if self.viendo else "ojo")
+        if hasattr(self, "b_abrir"):     # (en la ventana angosta el ojo ya es «Ver comprobante»)
+            self.b_abrir.poner(dibujo="carpeta" if self.angosta else "ojo")
         self.boton.setVisible(self.estado != "paquetes")
         self.b_cal.setVisible(self.estado == "frase" and self._fecha_activa is not None and not solo_vista)
         self.secundarios = self._secundarios()
@@ -634,7 +659,14 @@ class PaginaFrase(QWidget):
         self.foto.quitar()
         if ruta:
             self.vista.barrer()
-        pm = mini(QPixmap(ruta), 520) if ruta else QPixmap()
+        self._foto_pedida = ruta
+        if not ruta:
+            return dibujo.poner(img=None)
+        # (una captura de teléfono tarda en abrirse: se lee en otro hilo)
+        en_otro_hilo(lambda: mini(QImage(ruta), 520),
+                     lambda img: self._foto_pedida == ruta and self._volar_foto(dibujo, QPixmap.fromImage(img) if img is not None else QPixmap()))
+
+    def _volar_foto(self, dibujo, pm):
         if pm.isNull():
             return dibujo.poner(img=None)
         if not self.isVisible() or not dibujo.isVisible() or not estilo.ANIMAR:

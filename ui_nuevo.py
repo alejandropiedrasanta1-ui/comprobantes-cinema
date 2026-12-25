@@ -13,7 +13,6 @@ import enviar
 import estilo
 import motor
 import registro
-import respaldo
 from dibujos import cae, del_evento, Dibujo, salta
 from frase import Hueco, HuecoCaptura, HuecoFecha, HuecoMonto, HuecoOpcion, cuando
 from lista import MAX_SERVICIOS
@@ -21,7 +20,7 @@ from pagina import PaginaFrase
 from paneles import Elegir
 from piezas import Boton, fundir
 from ui_comun import (CTRL, NOMBRES_PAQUETE, Trabajo, abrir, abrir_carpeta_si_toca, aviso, copiar_imagen,
-                      digitos_telefono, formatear_telefono, q, telefono_corto)
+                      digitos_telefono, formatear_telefono, q, respaldar, telefono_corto)
 
 
 class _Barras(QWidget):
@@ -180,8 +179,8 @@ class _Barras(QWidget):
     def _barra(self, p, i, clave, paq, r, si, encima, fondo):
         """Una barra; al abrir, sus servicios le van cayendo adentro."""
         if self.cayendo >= 1:
-            return p.drawPixmap(r.topLeft(), self._lamina(clave, paq, r, si, encima, fondo))
-        p.drawPixmap(r.topLeft(), self._lamina(clave, paq, r, si, encima, fondo, vacia=True))
+            return estilo.calcar(p, r.x(), r.y(), self._lamina(clave, paq, r, si, encima, fondo))
+        estilo.calcar(p, r.x(), r.y(), self._lamina(clave, paq, r, si, encima, fondo, vacia=True))
         tinta = QColor(estilo.TINTA) if si else QColor("white")
         for j, (icono, b) in enumerate(self._bloques(paq, r)):
             u = (self.cayendo * 1.28 - 0.26 - i * 0.07 - j * 0.03) / 0.46
@@ -739,9 +738,7 @@ class NuevoInterface(PaginaFrase):
         except Exception as e:
             return self.no_se_guardo(ruta, e)
         self.registrado.emit()
-        error_respaldo = respaldo.guardar(self.cfg, ruta)
-        if error_respaldo:
-            QTimer.singleShot(1500, lambda: aviso(self, "warning", "Respaldo", error_respaldo, 9000))
+        respaldar(self, self.cfg, ruta)
         self.ultimo = ruta
         hilo = self.trabajo             # lo ya dibujado en el hilo: la ventana no vuelve a leer el JPG
         imagen, mitad, pantalla = hilo.imagen, hilo.mitad, hilo.pantalla

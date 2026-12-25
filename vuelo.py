@@ -5,7 +5,7 @@ Cada actor se crea con dónde está al principio y al final, y se pinta con pint
 import math
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QTransform
+from PySide6.QtGui import QColor, QPainter, QPainterPath
 from PySide6.QtWidgets import QWidget
 
 import estilo
@@ -22,15 +22,6 @@ def entre_rect(a, b, u):
     return QRectF(entre(a.x(), b.x(), u), entre(a.y(), b.y(), u), entre(a.width(), b.width(), u), entre(a.height(), b.height(), u))
 
 
-def brocha(foto, dx=0.0, dy=0.0):
-    """La foto como brocha, corrida eso (en píxeles enteros: solo se copia). Medio transparente, pintar una caja con ella cuesta la
-    tercera parte que drawPixmap."""
-    d = foto.devicePixelRatio()
-    b = QBrush(foto)
-    b.setTransform(QTransform(1 / d, 0, 0, 1 / d, round(dx * d) / d, round(dy * d) / d))
-    return b
-
-
 class Palabra:
     """Una palabra que viaja y cambia de tamaño y de grosor a la vez: de los puntos de una letra a los de la otra."""
 
@@ -45,15 +36,20 @@ class Palabra:
             self.trazos.append(t)
         t0, t1 = self.trazos
         n = t0.elementCount()
-        self.puntos = None
+        self.puntos, self._hechos = None, {}
         if de[2] != a[2] and n == t1.elementCount():      # (letra variable: los dos grosores tienen los mismos puntos)
             self.puntos = [(i, t0.elementAt(i).x, t0.elementAt(i).y, t1.elementAt(i).x, t1.elementAt(i).y) for i in range(n)]
 
     def pintar(self, p, u):
-        trazo = QPainterPath(self.trazos[0 if u < 0.5 else 1])
-        if self.puntos and 0 < u < 1:
-            for i, x0, y0, x1, y1 in self.puntos:
-                trazo.setElementPositionAt(i, x0 + (x1 - x0) * u, y0 + (y1 - y0) * u)
+        trazo = self.trazos[0 if u < 0.5 else 1]
+        if self.puntos and 0 < u < 1:        # (el grosor, en 12 pasos: no se nota y son cientos de puntos)
+            g = round(u * 12)
+            trazo = self._hechos.get(g)
+            if trazo is None:
+                trazo, v = QPainterPath(self.trazos[0]), g / 12
+                for i, x0, y0, x1, y1 in self.puntos:
+                    trazo.setElementPositionAt(i, x0 + (x1 - x0) * v, y0 + (y1 - y0) * v)
+                self._hechos[g] = trazo
         k = entre(self.de[1], self.a[1], u) / REF
         p.save()
         p.translate(self.sitio(u))
@@ -136,15 +132,11 @@ class Figura:
 class Marca:
     """El dibujo enorme del fondo: del día a su página. de y a son (rectángulo, opacidad)."""
 
-    def __init__(self, nombre, de, a, dpr):
-        self.de, self.a = de, a
-        self.pm = marca(nombre, round(max(de[0].width(), a[0].width())), dpr)
+    def __init__(self, nombre, de, a):
+        self.nombre, self.de, self.a = nombre, de, a
 
     def pintar(self, p, u):
-        p.save()
-        p.setOpacity(entre(self.de[1], self.a[1], u))
-        p.drawPixmap(entre_rect(self.de[0], self.a[0], u), self.pm, QRectF(self.pm.rect()))
-        p.restore()
+        marca(p, self.nombre, entre_rect(self.de[0], self.a[0], u), entre(self.de[1], self.a[1], u))
 
 
 class Hoja:

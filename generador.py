@@ -63,7 +63,9 @@ def _capturas(carpeta, solo=None):
     from qfluentwidgets import FluentTranslator, setThemeColor
     import app
     import registro
+    import reservas
     from ui_ajustes import aplicar_tema
+    reservas.avisar = lambda: None        # (los clientes inventados no le importan a Cinema Reservas)
 
     carpeta = Path(carpeta)
     carpeta.mkdir(parents=True, exist_ok=True)

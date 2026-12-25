@@ -16,12 +16,11 @@ import estilo
 import motor
 import puente_reservas
 import registro
-import respaldo
 from dibujos import Dibujo, Medidor, del_evento, salta
 from frase import HuecoCaptura, HuecoFecha, HuecoMonto, cuando, dia_corto
 from pagina import PaginaFrase
 from piezas import Boton
-from ui_comun import (CTRL, MESES, Trabajo, abrir, abrir_carpeta_si_toca, aviso, copiar_imagen, q)
+from ui_comun import (CTRL, MESES, Trabajo, abrir, abrir_carpeta_si_toca, aviso, copiar_imagen, en_otro_hilo, q, respaldar)
 
 
 class _Pagos(QWidget):
@@ -150,6 +149,7 @@ class ClienteInterface(PaginaFrase):
         self.d_pago, self.d_captura, self.medidor = Dibujo("pago"), Dibujo("captura"), Medidor()
         self.cliente = None
         self.lista_pagos = []       # filas de registro.pagos()
+        self._leidos, self._espera_jpg = {}, None      # los últimos JPG ya leídos, y el que viene en camino (ver _mostrar)
         self.elegido = None         # el pago que se ve (índice de lista_pagos) o None: el que se está haciendo
         self.ultimo = None
         self.trabajo = None
@@ -367,18 +367,54 @@ class ClienteInterface(PaginaFrase):
 
     def _mostrar(self):
         self.poner_ayuda(self._nota())
-        ruta = self._imagen()
-        if ruta:
-            lector = QImageReader(str(ruta))
-            tam, (w, h) = lector.size(), self.vista.tam_pantalla()
-            if tam.isValid() and h > 100 and tam.height() > h * 1.5:   # se decodifica ya reducido (rápido)
-                lector.setScaledSize(QSize(w * 2, h * 2) if tam.height() > h * 2 else tam)
-            if self.vista.mostrar(lector.read()):
-                self._visibles()
-                return
+        clave = self._espera_jpg = self._clave_jpg(self._imagen())
+        if clave is None:
+            self._en_vivo()
+        elif clave in self._leidos:
+            self.vista.mostrar(self._leidos[clave])
+        else:                            # (leerlo toma ≈0,1 s: en otro hilo; mientras, se queda la hoja que haya)
+            self.vista.quieta_mientras()
+            self._leer_jpg(clave)
+        self._visibles()
+
+    def hideEvent(self, e):
+        super().hideEvent(e)
+        self._leidos.clear()
+
+    def _en_vivo(self):
         self.vista.fija = False
         self.vista.cambio()
-        self._visibles()
+
+    def _clave_jpg(self, ruta):
+        """(ruta, fecha, tamaño en pantalla) de ese JPG, o None si no se puede leer."""
+        try:
+            return (str(ruta), Path(ruta).stat().st_mtime_ns, *self.vista.tam_pantalla()) if ruta else None
+        except OSError:
+            return None
+
+    def _leer_jpg(self, clave):
+        def leer():
+            ruta, _, w, h = clave
+            lector = QImageReader(ruta)
+            tam = lector.size()
+            if tam.isValid() and h > 100 and tam.height() > h * 1.5:   # se decodifica ya reducido (rápido)
+                lector.setScaledSize(QSize(w * 2, h * 2) if tam.height() > h * 2 else tam)
+            return lector.read()
+
+        def listo(imagen):
+            while len(self._leidos) >= 4:                              # (cada uno son varios megas)
+                del self._leidos[next(iter(self._leidos))]
+            self._leidos[clave] = imagen
+            self._llego_jpg(clave)
+        en_otro_hilo(leer, listo)
+
+    def _llego_jpg(self, clave):
+        if clave != self._espera_jpg or self.cliente is None or self.estado != "frase":      # ya se está viendo otra cosa
+            return
+        if estilo.falta_turno():         # la página viene creciendo desde su día: al llegar
+            QTimer.singleShot(estilo.falta_turno() + 10, self, lambda: self._llego_jpg(clave))
+        elif clave not in self._leidos or not self.vista.mostrar(self._leidos[clave]):
+            self._en_vivo()              # el archivo no sirve: se dibuja con sus datos
 
     def _base(self):
         c = self.cliente
@@ -508,9 +544,7 @@ class ClienteInterface(PaginaFrase):
         except Exception as e:
             return self.no_se_guardo(ruta, e)
         self.registrado.emit()
-        error_respaldo = respaldo.guardar(self.cfg, ruta)
-        if error_respaldo:
-            QTimer.singleShot(1500, lambda: aviso(self, "warning", "Respaldo", error_respaldo, 9000))
+        respaldar(self, self.cfg, ruta)
         hilo = self.trabajo
         imagen, self._mitad, pantalla = hilo.imagen, hilo.mitad, hilo.pantalla
         hilo.imagen = hilo.mitad = hilo.pantalla = None
@@ -582,7 +616,7 @@ class ClienteInterface(PaginaFrase):
         self._borrando = False
         self._t_borrar.stop()
         registro.eliminar_cliente(c.id)
-        respaldo.guardar(self.cfg)
+        respaldar(self, self.cfg)
         self.registrado.emit()
         self.cliente, self.borrado = None, c         # (la ventana lo lleva a su día, que ahí se encoge: ver app.volver)
         self.volver.emit()

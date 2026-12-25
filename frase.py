@@ -664,14 +664,15 @@ class Frase(QWidget):
                 pegado, espacio = True, False
         return grupos
 
-    def _probar(self, px):
-        """(alto, cabe, renglones partidos, piezas colocadas, …) con la letra de ese tamaño."""
+    def _probar(self, px, corta=False):
+        """(alto, cabe, renglones partidos, piezas colocadas, …) con la letra de ese tamaño. corta: un dato larguísimo se queda en lo
+        que mide su renglón (con «…»; al escribir en él, se desliza), en vez de achicar toda la frase por él."""
         m = QFontMetricsF(estilo.letra(px))
         esp, alto_r, W = m.horizontalAdvance(" ") + px * 0.035, px * INTERLINEA, self.width()
         y, puestas, cabe, partidos = 0.0, [], True, 0
         for fila, linea in enumerate(self.lineas):
-            x = 0.0
-            for espacio, grupo in self._grupos(linea, m, px):
+            x = sangria = 0.0                # (lo que no cabe sigue abajo alineado con lo escrito, no debajo del dibujo)
+            for n_grupo, (espacio, grupo) in enumerate(self._grupos(linea, m, px)):
                 ancho = sum(w for _, _, w in grupo)
                 # lo que se escribe trae su propio aire a los lados: el espacio de afuera es más corto
                 def con_aire(pieza):
@@ -679,9 +680,14 @@ class Frase(QWidget):
                 hueco_antes = bool(puestas) and con_aire(puestas[-1]) and x > 0
                 sep = (esp - (px * PAD * 0.75 if hueco_antes != con_aire(grupo[0]) else 0)
                        if espacio and x > 0 else 0)
-                if x > 0 and x + sep + ancho > W:
-                    x, sep, y, partidos = 0.0, 0, y + alto_r, partidos + 1
-                if x == 0 and con_aire(grupo[0]):
+                if corta and x > 0 and len(grupo) == 1 and isinstance(grupo[0][1], QLineEdit) and x + sep + ancho > W >= 2 * (x + sep):
+                    ancho = W - x - sep
+                    grupo = [(*grupo[0][:2], ancho)]
+                if n_grupo == 1 and hasattr(linea[0], "SIN_AIRE"):
+                    sangria = x + sep + (px * PAD if con_aire(grupo[0]) else 0)
+                if x > sangria and x + sep + ancho > W:
+                    x, sep, y, partidos = sangria, 0, y + alto_r, partidos + 1
+                if x == sangria and con_aire(grupo[0]) and (not sangria or partidos and sep == 0):
                     sep = -px * PAD          # al empezar el renglón, el texto queda alineado con los de arriba
                 x += sep
                 for n, (tipo, que, w) in enumerate(grupo):
@@ -689,6 +695,8 @@ class Frase(QWidget):
                         x -= px * PAD * 0.8          # el punto, junto a la última letra
                     if tipo == "hueco" and w > W:
                         w, cabe = W, False
+                    elif tipo != "hueco" and x + w > W + 1:             # una palabra más larga que el renglón
+                        que, w, cabe = m.elidedText(que, Qt.ElideRight, W - x), W - x, False
                     puestas.append((tipo, que, x, y, w, fila))
                     x += w
             y += alto_r
@@ -700,7 +708,7 @@ class Frase(QWidget):
         mayor = px = max(self.PX_MIN, round(self.px_max))
         elegido = None
         while True:
-            intento = (px, *self._probar(px))
+            intento = (px, *self._probar(px, px <= mayor * 0.74))
             _, alto, cabe, partidos, *_ = intento
             entra = alto <= self.height() and cabe
             if entra and elegido is None:
@@ -713,7 +721,7 @@ class Frase(QWidget):
                 break
             px = max(self.PX_MIN, px - max(1, round(px * 0.04)))
         px, _, _, _, puestas, m, alto_r = elegido
-        self._probar(px)                     # (deja los huecos medidos con ese tamaño)
+        self._probar(px, px <= mayor * 0.74)                     # (deja los huecos medidos con ese tamaño)
         igual = px == self.px and self.isVisible() and not self._entrando
         self.px, self._puestas = px, (puestas, m, alto_r)
         self._correr(igual)

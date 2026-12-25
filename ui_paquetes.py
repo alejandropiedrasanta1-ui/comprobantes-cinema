@@ -56,11 +56,22 @@ class Titular(QWidget):
         self.update()
 
     def paintEvent(self, e):
+        dpr = self.devicePixelRatioF()
+        clave = (self.texto, self.px, estilo.c("texto").rgba(), dpr)
+        if getattr(self, "_clave", None) != clave:           # (está encima del tablero: en cada cuadro solo se copia)
+            f = estilo.letra(self.px, 600, -0.028)
+            pm = QPixmap(math.ceil((QFontMetricsF(f).horizontalAdvance(self.texto) + self.px * 0.2) * dpr), math.ceil(self.height() * dpr))
+            pm.setDevicePixelRatio(dpr)
+            pm.fill(Qt.transparent)
+            d = QPainter(pm)
+            d.setRenderHint(QPainter.TextAntialiasing)
+            d.setFont(f)
+            d.setPen(estilo.c("texto"))
+            d.drawText(QPointF(self.px * 0.06, self.px * 0.86), self.texto)
+            d.end()
+            self._pm, self._clave = pm, clave
         p = QPainter(self)
-        p.setRenderHint(QPainter.TextAntialiasing)
-        p.setFont(estilo.letra(self.px, 600, -0.028))
-        p.setPen(estilo.c("texto"))
-        p.drawText(QPointF(-self.px * 0.04, self.px * 0.86), self.texto)
+        estilo.calcar(p, -self.px * 0.1, 0, self._pm)
         p.end()
 
 
@@ -759,7 +770,7 @@ class _Tablero(QWidget):
         pm = self._guardado(("t", texto, fuente.pixelSize(), fuente.weight(), fuente.family(), color.rgba()), w, h, pintar)
         f = 1.0 if tam is None else tam / fuente.pixelSize()
         if abs(f - 1) < 0.002:
-            p.drawPixmap(QPointF(punto.x() - 2, punto.y() - m.ascent() - 2), pm)
+            estilo.calcar(p, punto.x() - 2, punto.y() - m.ascent() - 2, pm)
         else:
             t = pm.deviceIndependentSize()
             p.drawPixmap(QRectF(punto.x() - 2 * f, punto.y() - (m.ascent() + 2) * f, t.width() * f, t.height() * f), pm, QRectF(pm.rect()))
@@ -771,7 +782,8 @@ class _Tablero(QWidget):
         p.fillRect(e.rect(), estilo.c("fondo"))
         if e.rect().top() <= self.piso:
             for c in self.columnas:
-                self._pintar_columna(p, c)
+                if self.rect_columna(c).adjusted(-20 * self.k, -90 * self.k, 20 * self.k, 4).intersects(QRectF(e.rect())):
+                    self._pintar_columna(p, c)
         if e.rect().bottom() >= self.piso + 4:
             for x in self.extras:
                 self._pintar_extra(p, x)
@@ -870,9 +882,10 @@ class _Tablero(QWidget):
             return
         k, r = self.k, self.rect_bloque(c, b)
         en_mano = self.fantasma is not None and self.fantasma.que[0] == "bloque" and self.fantasma.que[2] is b and not b.sale
-        quieto = (abs(b.v.x) < 0.003 and b.entra.x == 1 and b.w.x == b.w.meta and b.h.x == b.h.meta and c.abre.x == c.abre.meta
-                  and not b.armado and not b.sale and not en_mano and not (b.cae and b.y.x - b.y.meta < 16 * k)
-                  and not (self.hasFocus() and self.sel >= 0) and len(c.bloques) < MAX_SERVICIOS)
+        quieto = (abs(b.v.x) < 0.003 and b.w.x == b.w.meta and b.h.x == b.h.meta and c.abre.x == c.abre.meta
+                  and not b.armado and not b.sale and not en_mano and not (self.hasFocus() and self.sel >= 0) and len(c.bloques) < MAX_SERVICIOS)
+        # al tocar el fondo se aplasta un poquito
+        choca = _lim(1 - (b.y.x - b.y.meta) / (16 * k)) * _lim(abs(b.y.v) / (900 * k)) * 0.16 if b.cae else 0.0
         if quieto and not getattr(self, "_dibujando", False):
             def pintar(d):
                 self._dibujando = True
@@ -880,7 +893,15 @@ class _Tablero(QWidget):
                 self._pintar_bloque(d, c, b, color, tinta, mango)
                 self._dibujando = False
             clave = ("b", b.titulo, b.icono, tinta.rgba(), c.abre.x)
-            return p.drawPixmap(r.topLeft(), self._guardado(clave, r.width(), r.height(), pintar))
+            pm = self._guardado(clave, r.width(), r.height(), pintar)
+            s = _lim(b.entra.x, 0.02, 1.3)
+            if abs(s - 1) < 0.012 and choca < 0.012:            # (menos de un píxel: no se nota)
+                return estilo.calcar(p, r.x(), r.y(), pm)
+            p.save()                                               # llegando o rebotando: el mismo dibujo, estirado
+            p.translate(r.center())
+            p.scale(s * (1 + choca), s * (1 - choca))
+            p.drawPixmap(QRectF(-r.width() / 2, -r.height() / 2, pm.width() / self.dpr, pm.height() / self.dpr), pm, QRectF(pm.rect()))
+            return p.restore()
         v, abre = b.v.x, c.abre.x if b is not c.mas else 0.0
         sel = self.hasFocus() and self.sel >= 0 and c.clave == self.abierta and self.sel < len(c.bloques) and c.bloques[self.sel] is b
         p.save()
@@ -889,9 +910,10 @@ class _Tablero(QWidget):
         elif en_mano:
             p.setOpacity(0.3)
         p.translate(r.center())
-        s = _lim(b.entra.x, 0.02, 1.3) * (1 + 0.05 * v)
-        # al tocar el fondo se aplasta un poquito
-        choca = _lim(1 - (b.y.x - b.y.meta) / (16 * k)) * _lim(abs(b.y.v) / (900 * k)) * 0.16 if b.cae else 0.0
+        if getattr(self, "_dibujando", False):
+            s, choca = 1.0, 0.0
+        else:
+            s = _lim(b.entra.x, 0.02, 1.3) * (1 + 0.05 * v)
         p.scale(s * (1 + choca), s * (1 - choca))
         p.translate(-r.center())
         radio = min(r.height() * 0.3, 18 * k)
@@ -939,7 +961,7 @@ class _Tablero(QWidget):
         def pintar(d):
             d.translate(-x.r.topLeft())
             self._dibujar_extra(d, x)
-        p.drawPixmap(x.r.topLeft(), self._guardado(("x", x.titulo, self.px_extra), x.r.width(), x.r.height(), pintar))
+        estilo.calcar(p, x.r.x(), x.r.y(), self._guardado(("x", x.titulo, self.px_extra), x.r.width(), x.r.height(), pintar))
 
     def _dibujar_extra(self, p, x):
         k, v = self.k, x.v.x
@@ -1011,6 +1033,7 @@ class PaquetesInterface(QWidget):
 
     def __init__(self, cfg, parent=None):
         super().__init__(parent)
+        self.setAttribute(Qt.WA_OpaquePaintEvent)
         self.setObjectName("paquetes")
         self.cfg = cfg
         self.defecto = motor.config_por_defecto()["paquetes"]

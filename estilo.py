@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 from PySide6.QtCore import QEasingCurve, QPointF, QRectF, Qt, QVariantAnimation, Signal
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetricsF, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetricsF, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QFrame, QWidget
 from qfluentwidgets import FluentIcon as FIF, isDarkTheme
 
@@ -181,6 +181,50 @@ def animar(dueno, nombre, inicio, fin, ms, al_cambiar, curva=QEasingCurve.OutCub
 def salto(t):
     """Pequeño «pop»: 0 → sube a ~1.08 → 1 (para marcar un cambio de estado)."""
     return 1 + 0.08 * math.sin(math.pi * max(0.0, min(1.0, t)))
+
+
+# ================= Copiar lo ya dibujado =================
+def calcar(p, x, y, pm):
+    """Pone una imagen ya dibujada justo sobre los píxeles de la pantalla. Con Windows al 125 o 150 %, drawPixmap() la vuelve a
+    escalar aunque ya venga del tamaño exacto: tarda el doble (siete veces más si va medio transparente) y a veces repite o se
+    salta una fila de puntos."""
+    d, w, h = pm.devicePixelRatio(), pm.width(), pm.height()
+    p.scale(1 / d, 1 / d)
+    (p.drawImage if isinstance(pm, QImage) else p.drawPixmap)(QRectF(round(x * d), round(y * d), w, h), pm, QRectF(0, 0, w, h))
+    p.scale(d, d)
+
+
+def calcar_trozo(p, r, pm, dx=0.0, dy=0.0):
+    """Como calcar(), solo la parte que cae en r. La esquina de la imagen va en (dx, dy)."""
+    d = pm.devicePixelRatio()
+    ox, oy = round(dx * d), round(dy * d)
+    x0, y0 = max(ox, math.floor(r.left() * d)), max(oy, math.floor(r.top() * d))
+    x1, y1 = min(ox + pm.width(), math.ceil(r.right() * d)), min(oy + pm.height(), math.ceil(r.bottom() * d))
+    if x1 <= x0 or y1 <= y0:
+        return
+    p.scale(1 / d, 1 / d)
+    (p.drawImage if isinstance(pm, QImage) else p.drawPixmap)(QRectF(x0, y0, x1 - x0, y1 - y0), pm, QRectF(x0 - ox, y0 - oy, x1 - x0, y1 - y0))
+    p.scale(d, d)
+
+
+def calcar_redondo(p, r, radio, pm, dx, dy):
+    """calcar_trozo() sin salirse de las esquinas redondas de r (por franjas: mucho más barato que recortar con un trazo). Se queda
+    un punto adentro de la orilla: lo que falta es del color que ya esté debajo."""
+    n, d = 6, pm.devicePixelRatio()
+    r = QRectF(QPointF(math.ceil(r.left() * d) / d + 1 / d, math.ceil(r.top() * d) / d + 1 / d),
+               QPointF(math.floor(r.right() * d) / d - 1 / d, math.floor(r.bottom() * d) / d - 1 / d))
+    if r.width() <= 0 or r.height() <= 0:
+        return
+    radio = min(radio, r.width() / 2, r.height() / 2)
+    x, y0, w, y1 = r.x(), r.top(), r.width(), r.bottom()
+    antes = 0.0
+    for i in range(n) if radio >= 2 else ():
+        ahora = round(radio * (i + 1) / n * d) / d
+        mete = math.ceil((radio - math.sqrt(max(0.0, radio * radio - (radio - antes) ** 2))) * d) / d      # (lo más que se mete esa franja)
+        calcar_trozo(p, QRectF(x + mete, y0 + antes, w - 2 * mete, ahora - antes), pm, dx, dy)
+        calcar_trozo(p, QRectF(x + mete, y1 - ahora, w - 2 * mete, ahora - antes), pm, dx, dy)
+        antes = ahora
+    calcar_trozo(p, QRectF(x, y0 + antes, w, y1 - y0 - 2 * antes), pm, dx, dy)
 
 
 # ================= Íconos =================

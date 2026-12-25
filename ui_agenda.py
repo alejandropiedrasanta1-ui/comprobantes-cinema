@@ -9,7 +9,7 @@ from datetime import date
 from types import SimpleNamespace
 
 from PySide6.QtCore import QEasingCurve, QEvent, QPointF, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPixmap
+from PySide6.QtGui import QColor, QFontMetricsF, QLinearGradient, QPainter, QPixmap
 from PySide6.QtWidgets import QLineEdit, QToolTip, QWidget
 
 import estilo
@@ -338,7 +338,7 @@ class Tira(QWidget):
         self._late.setInterval(40)
         self._late.timeout.connect(self._latir)
         self._fase = 0.0
-        self._laminas = {}
+        self._laminas, self._cartas = {}, {}
         self._arrastre = None                # [x del mouse, x de la tira, velocidad, momento, ya se arrastra]
         self.sin_contenido = None            # id del día que la cortina está abriendo o cerrando
         self.barras = {}                     # id → proporción pagada que se ve ahora (se anima al cobrar)
@@ -433,13 +433,19 @@ class Tira(QWidget):
             self._arrastre[2] = v = v * 0.7
         self.estira.meta = entre(v / (3600 * self.k), -1.0, 1.0) if abs(v) > 30 else 0.0
         vivo |= self.estira.paso(dt) | self.lupa.paso(dt)
-        for c in list(self._alza):
+        todo, suben = vivo or self._viaje or self._entrada is not None, list(self._alza)
+        for c in suben:
             r = self._alza[c]
             if r.paso(dt):
                 vivo = True
             elif not r.meta:
                 del self._alza[c]
-        self.update()
+        if todo or not suben:
+            self.update()
+        else:                                # solo sube o baja un día: los demás no se vuelven a pintar
+            for i, c in enumerate(self.clientes):
+                if c.id in suben:
+                    self.update(self.rect_de(i).adjusted(-3, -self.AIRE, 3, 4).toAlignedRect())
         self.movida.emit()
         return vivo
 
@@ -715,16 +721,14 @@ class Tira(QWidget):
         return QPointF(r.left() + n.x + ancho + 26 * n.k, r.top() + 301 * n.k), 7.5 * n.k
 
     def _marca(self, c, r, n):
-        """(rectángulo, opacidad) del dibujo enorme del fondo; None si no hay espacio libre en medio del día. Al deslizar la
-        tira va un poco más despacio que su día, como algo que está más atrás."""
+        """(rectángulo, opacidad) del dibujo enorme del fondo; None si no hay espacio libre en medio del día."""
         k = n.k
         arriba, abajo = 330 * k, n.nombre[0][1].y() - 46 * k
         if abajo - arriba < 90 * k:
             return None
         lado = min(r.width() * 1.18, (abajo - arriba) * (2.1 if n.gran else 1.5), (640 if n.gran else 460) * k)
         alza = max(entre(self.alza(c.id), 0.0, 1.3), self._gestos.get(c.id, 0.0))
-        lejos = (r.center().x() - self.width() / 2) / max(1, self.width())
-        x = r.right() - lado * 0.36 - 74 * k * lejos - 12 * k * alza
+        x = r.right() - lado * 0.36 - 12 * k * alza
         y = r.top() + (arriba + abajo) / 2 - 8 * k * alza
         return QRectF(x - lado / 2, y - lado / 2, lado, lado), 0.075 + 0.05 * alza
 
@@ -939,15 +943,31 @@ class Tira(QWidget):
         if c.saldo > 0:
             p.drawText(n.cantidad, QFontMetricsF(p.font()).elidedText(q(c.saldo), Qt.ElideRight, n.ancho))
 
+    def _clave(self, c, w, h, hoy):
+        gran = 0 <= self.proximo < len(self.clientes) and self.clientes[self.proximo].id == c.id
+        return (c.id, c.festejado, c.evento, c.fecha_evento, c.saldo, c.lugar, c.telefono, c.paquete, round(w * 4), round(h * 4),
+                round(self.k * 1000), self.devicePixelRatioF(), hoy, gran)
+
+    @staticmethod
+    def _tomar(guardadas, clave):
+        """La imagen guardada con esa clave (o None), que pasa a ser la más reciente."""
+        hecha = guardadas.pop(clave, None)
+        if hecha is not None:
+            guardadas[clave] = hecha
+        return hecha
+
+    @staticmethod
+    def _caber(guardadas, cuantas):
+        """Deja lugar para una más: salen las que llevan más tiempo sin verse (todas de golpe, habría que rehacer las que se ven)."""
+        while len(guardadas) >= cuantas:
+            del guardadas[next(iter(guardadas))]
+
     def _lamina(self, c, w, h, hoy):
         """Lo escrito de un día, ya dibujado (sin su fondo, sus datos, la barra ni sus dibujos, que se mueven solos)."""
-        dpr = self.devicePixelRatioF()
-        clave = (c.id, c.festejado, c.evento, c.fecha_evento, c.saldo, c.lugar, c.telefono, c.paquete, round(w * 4), round(h * 4),
-                 round(self.k * 1000), dpr, hoy)
-        hecha = self._laminas.get(clave)
+        dpr, clave = self.devicePixelRatioF(), self._clave(c, w, h, hoy)
+        hecha = self._tomar(self._laminas, clave)
         if hecha is None:
-            if len(self._laminas) > 32:
-                self._laminas.clear()
+            self._caber(self._laminas, 12)
             n = self._plano(w, h, c)
             pm = QPixmap(math.ceil(w * dpr), math.ceil(h * dpr))
             pm.setDevicePixelRatio(dpr)
@@ -960,6 +980,27 @@ class Tira(QWidget):
             hecha = self._laminas[clave] = (pm, n)
         return hecha
 
+    def _carta(self, c, w, h, hoy, vacia=False):
+        """Un día quieto, completo: su color, lo escrito, sus dibujos y su barra (vacia: todavía sin llenarse, al entrar)."""
+        clave = (*self._clave(c, w, h, hoy), vacia, self._lleno(c))
+        guardada = self._tomar(self._cartas, clave)
+        if guardada is None:
+            self._caber(self._cartas, 26)
+            pm, n = self._lamina(c, w, h, hoy)
+            hecha = QPixmap(pm.size())
+            hecha.setDevicePixelRatio(pm.devicePixelRatio())
+            hecha.fill(Qt.transparent)
+            p = QPainter(hecha)
+            p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
+            r = QRectF(0, 0, w, h)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(estilo.color_evento(c.evento)))
+            p.drawRoundedRect(r, 30 * n.k, 30 * n.k)
+            self._adentro(p, r, c, n, pm, r, 0.0, 0.0, 1.0, 0.0 if vacia else 1.0)
+            p.end()
+            guardada = self._cartas[clave] = (hecha, n)
+        return guardada
+
     def _lleno(self, c):
         return self.barras.get(c.id, min(1.0, c.pagado / c.total) if c.total else 1.0)
 
@@ -967,6 +1008,10 @@ class Tira(QWidget):
         """medida: el tamaño con el que está dibujado, si ahora se ve de otro (creciendo, entrando o cambiando de lugar).
         lleno: cuánto de su barra ya se llenó (al entrar)."""
         alza = self.alza(c.id)
+        if not alza and i not in (self._abajo, self.foco, -2) and c.id not in self._gestos and c.id not in self.palomas and \
+                (i != self.encima or self._salto >= 1) and not (vacio and c.id == self.sin_contenido) and \
+                (medida is None or abs(medida.width() - r.width()) < 0.5) and (lleno >= 1 or i != self.proximo):
+            return self._dia_quieto(p, r, c, hoy, medida if medida is not None else r, lleno)
         if i == self._abajo:
             r = r.adjusted(3, 5, -3, -5)
         else:
@@ -986,44 +1031,106 @@ class Tira(QWidget):
         p.drawRoundedRect(ve, radio, radio)
         if vacio and c.id == self.sin_contenido:
             return
-        o = r.topLeft()
         corta = ve.width() < r.width() - 0.5 or abs(base.width() - r.width()) > 0.5 or abs(base.height() - r.height()) > 0.5
-        p.save()
         if corta:
-            p.setClipRect(ve.adjusted(0 if r.left() >= 0 else 5 * n.k, 0, 0 if r.right() <= W else -5 * n.k, 0), Qt.IntersectClip)
-            if ve.width() < 90 * n.k:                    # casi fuera: lo escrito se desvanece
-                p.setOpacity(p.opacity() * entre((ve.width() - 24 * n.k) / (66 * n.k), 0.0, 1.0))
-        fondo = self._marca(c, r, n)
-        if fondo is not None:
-            donde, tenue = fondo
             p.save()
             p.setClipRect(ve, Qt.IntersectClip)
-            p.setOpacity(p.opacity() * tenue)
-            p.drawPixmap(donde.topLeft(), marca(del_evento(c.evento), round(donde.width()), self.devicePixelRatioF()))
+        self._adentro(p, r, c, n, pm, ve, alza, self._gestos.get(c.id, 0.0), self._salto if i == self.encima else 1.0, lleno)
+        if c.fecha_evento == hoy:
+            self._late_hoy(p, c, QRectF(r.topLeft(), base.size()))
+        if corta:
             p.restore()
-        p.drawPixmap(o, pm)
-        self._datos(p, o, n, 1.0 if n.gran else entre(alza, 0.0, 1.0), lleno)
-        if c.fecha_evento == hoy:            # es hoy: un punto que late
-            centro, radio = self._punto_hoy(c, QRectF(o, base.size()))
-            p.setPen(Qt.NoPen)
-            p.setBrush(estilo.alfa(estilo.MANGO, round(170 * (1 - self._fase))))
-            p.drawEllipse(centro, radio * (1 + 2.4 * self._fase), radio * (1 + 2.4 * self._fase))
-            p.setBrush(QColor(estilo.MANGO))
-            p.drawEllipse(centro, radio, radio)
-        if n.dibujo is not None:         # qué se celebra: anillos, corona o estrella
-            dibujar(p, del_evento(c.evento), n.dibujo.translated(o), QColor("white"),
-                    self._salto if i == self.encima else 1.0, self._gestos.get(c.id, 0.0))
-        if c.saldo <= 0:
-            t = self.palomas.get(c.id, 1.0) * lleno
-            if t > 0:
-                dibujar(p, "hecho", QRectF(o.x() + n.cantidad.x(), o.y() + n.cantidad.y() - n.hecho * 0.88, n.hecho, n.hecho), estilo.MANGO, t)
-        pintar_barra(p, n.barra.translated(o), self._lleno(c) * lleno, 72)
-        p.restore()
+        if vacio:
+            self._orilla(p, r, ve, n, estilo.mezclar(color, "white", 0.07 * entre(alza, 0.0, 1.0)))
         if i == self.foco:
             p.setPen(QColor(estilo.MANGO))
             p.setBrush(Qt.NoBrush)
             for d in (4, 5, 6):
                 p.drawRoundedRect(ve.adjusted(d, d, -d, -d), max(2.0, radio - 4), max(2.0, radio - 4))
+
+    def _dia_quieto(self, p, r, c, hoy, base, lleno):
+        """(casi todos, casi siempre) El día ya dibujado: solo se copia."""
+        W = self.width()
+        ve = QRectF(QPointF(max(r.left(), 0.0), r.top()), QPointF(min(r.right(), W), r.bottom()))
+        if ve.width() < 1 or ve.height() < 1:
+            return
+        hecha, n = self._carta(c, base.width(), base.height(), hoy, vacia=lleno < 1)
+        if ve.width() > r.width() - 0.5 and abs(base.height() - r.height()) < 0.5:
+            estilo.calcar(p, r.x(), r.y(), hecha)
+        else:                                # en la orilla, o levantándose: con sus esquinas redondas
+            radio = min(30 * n.k, ve.width() / 2, ve.height() / 2)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(estilo.color_evento(c.evento)))
+            p.drawRoundedRect(ve, radio, radio)
+            estilo.calcar_redondo(p, QRectF(ve.x(), ve.y(), ve.width(), min(ve.height(), base.height())), radio, hecha, r.x(), r.y())
+            if lleno < 1:
+                p.save()
+                p.setClipRect(ve, Qt.IntersectClip)
+        if 0 < lleno < 1:                    # (al entrar) la barra y la palomita, aparte
+            pintar_barra(p, n.barra.translated(r.topLeft()), self._lleno(c) * lleno, 0)
+            if c.saldo <= 0:
+                self._paloma(p, r.topLeft(), n, lleno)
+        if lleno < 1 and not (ve.width() > r.width() - 0.5 and abs(base.height() - r.height()) < 0.5):
+            p.restore()
+        if c.fecha_evento == hoy:
+            self._late_hoy(p, c, QRectF(r.topLeft(), base.size()))
+        self._orilla(p, r, ve, n, QColor(estilo.color_evento(c.evento)))
+
+    def _orilla(self, p, r, ve, n, color):
+        """Lo que se sale de la pantalla se va perdiendo en el color de su día: ninguna letra queda cortada a la mitad."""
+        aire = 26 * n.k                      # (mientras solo se corte su margen, no hay nada que perder)
+        izq, der = max(0.0, ve.left() - r.left() - aire), max(0.0, r.right() - ve.right() - aire)
+        if not (izq or der):
+            return
+        radio = min(30 * n.k, ve.width() / 2, ve.height() / 2)
+        p.setPen(Qt.NoPen)
+        tapa = 1 - entre((ve.width() - 40 * n.k) / (90 * n.k), 0.0, 1.0)          # casi fuera: solo queda su color
+        if tapa > 0:
+            p.setBrush(estilo.alfa(color, round(255 * tapa)))
+            p.drawRoundedRect(ve, radio, radio)
+        largos = [min(ve.width(), 120 * n.k, 2.2 * x) for x in (izq, der)]
+        for largo, x0, x1 in ((largos[0], ve.left() + largos[0], ve.left()), (largos[1], ve.right() - largos[1], ve.right())):
+            if largo > 1 and tapa < 1:
+                g = QLinearGradient(x0, 0, x1, 0)
+                g.setColorAt(0.0, estilo.alfa(color, 0))
+                g.setColorAt(0.55, estilo.alfa(color, 190))
+                g.setColorAt(0.85, QColor(color))
+                p.save()
+                p.setClipRect(QRectF(min(x0, x1), ve.top(), largo, ve.height()), Qt.IntersectClip)
+                p.setBrush(g)
+                p.drawRoundedRect(ve, radio, radio)
+                p.restore()
+
+    def _late_hoy(self, p, c, r):
+        """Es hoy: un punto que late."""
+        centro, radio = self._punto_hoy(c, r)
+        p.setPen(Qt.NoPen)
+        p.setBrush(estilo.alfa(estilo.MANGO, round(170 * (1 - self._fase))))
+        p.drawEllipse(centro, radio * (1 + 2.4 * self._fase), radio * (1 + 2.4 * self._fase))
+        p.setBrush(QColor(estilo.MANGO))
+        p.drawEllipse(centro, radio, radio)
+
+    @staticmethod
+    def _paloma(p, o, n, t):
+        dibujar(p, "hecho", QRectF(o.x() + n.cantidad.x(), o.y() + n.cantidad.y() - n.hecho * 0.88, n.hecho, n.hecho), estilo.MANGO, t)
+
+    def _adentro(self, p, r, c, n, pm, ve, alza, gesto_, salto, lleno):
+        """Lo que va sobre el color de un día: el dibujo del fondo, lo escrito (pm), sus datos, su dibujo y su barra."""
+        o, fondo = r.topLeft(), self._marca(c, r, n)
+        if fondo is not None:
+            p.save()
+            p.setClipRect(ve, Qt.IntersectClip)
+            marca(p, del_evento(c.evento), *fondo)
+            p.restore()
+        estilo.calcar(p, o.x(), o.y(), pm)
+        self._datos(p, o, n, 1.0 if n.gran else entre(alza, 0.0, 1.0), lleno)
+        if n.dibujo is not None:             # qué se celebra: anillos, corona o estrella
+            dibujar(p, del_evento(c.evento), n.dibujo.translated(o), QColor("white"), salto, gesto_)
+        if c.saldo <= 0:
+            t = self.palomas.get(c.id, 1.0) * lleno
+            if t > 0:
+                self._paloma(p, o, n, t)
+        pintar_barra(p, n.barra.translated(o), self._lleno(c) * lleno, 72)
 
     @staticmethod
     def _datos(p, o, n, t, lleno=1.0):
@@ -1077,12 +1184,12 @@ class Tira(QWidget):
         return salen
 
 
-def actores(evento, de, a, dpr=1.0):
+def actores(evento, de, a):
     """Los que viajan entre dos «partes» (la del día y la de su página). Lo que no está en las dos, no viaja."""
     abre, barra = de.dia, Barra(de.barra, a.barra)
     salen = [barra]
     if de.marca is not None and a.marca is not None:
-        salen.insert(0, Marca(del_evento(evento), de.marca, a.marca, dpr))
+        salen.insert(0, Marca(del_evento(evento), de.marca, a.marca))
     # el nombre: vuelan las palabras que están en el mismo renglón de los dos lados
     guia, quedan = None, [list(de.palabras), list(a.palabras)]
     alturas = [sorted({x[1].y() for x in lado}) for lado in quedan]
@@ -1110,6 +1217,7 @@ class AgendaInterface(QWidget):
 
     def __init__(self, cfg, parent=None):
         super().__init__(parent)
+        self.setAttribute(Qt.WA_OpaquePaintEvent)       # pinta todo su fondo: lo que tiene detrás la ventana no se pinta para nada
         self.setObjectName("agenda")
         self.cfg = cfg
         self._todos = []                # todos los clientes de la última lectura de la base
@@ -1245,9 +1353,17 @@ class AgendaInterface(QWidget):
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.TextAntialiasing)
-        p.fillRect(self.rect(), estilo.c("fondo"))
+        p.fillRect(e.rect(), estilo.c("fondo"))
         k = getattr(self, "k", 1.0)
-        # el anillo de lo ya cobrado y, al lado, lo que te deben
+        if e.rect().top() < self.tira.y() + Tira.AIRE:         # (al deslizar los días, lo de arriba no se vuelve a pintar)
+            self._pintar_arriba(p, k)
+        if self._silueta > 0.01:
+            p.setOpacity(self._silueta)
+            self._pintar_vacio(p, k)
+        p.end()
+
+    def _pintar_arriba(self, p, k):
+        """El anillo de lo ya cobrado y, al lado, lo que te deben."""
         final = q(round(max(self.total, self._total_visto)))
         px = 152 * k
         px = estilo.que_quepa(final, px, self._ancho_titulo - px * 1.12, 600, -0.028, 24)
@@ -1257,6 +1373,9 @@ class AgendaInterface(QWidget):
         debe = self._total_visto
         nada = self.total <= 0 and debe < 1
         r = QRectF(self.margen, base - px * 0.78, lado, lado)
+        # en una ventana chica el buscador abierto le pasa por encima: el total le deja el lugar
+        if r.right() + px * 0.2 + QFontMetricsF(estilo.letra(px, 600, -0.028)).horizontalAdvance(final) > self.buscar.x() - 6:
+            p.setOpacity(1 - self.buscar.t)
         dibujar(p, "hecho" if nada and self._todos else "pago", r, estilo.c("texto"), 1.0, 0.0,
                 f=max(0.0, 1 - debe / todo) if todo else 0.0)
         donde = QPointF(self.margen + lado + px * 0.2, base)
@@ -1266,10 +1385,7 @@ class AgendaInterface(QWidget):
             p.setFont(estilo.letra(px, 600, -0.028))
             p.setPen(estilo.c("texto"))
             p.drawText(donde, q(round(debe)))
-        if self._silueta > 0.01:
-            p.setOpacity(self._silueta)
-            self._pintar_vacio(p, k)
-        p.end()
+        p.setOpacity(1.0)
 
     def _ver_silueta(self, vacio):
         if vacio:

@@ -11,7 +11,7 @@ import math
 from functools import lru_cache
 
 from PySide6.QtCore import QEasingCurve, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
+from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QPolygonF, QTransform
 from PySide6.QtWidgets import QWidget
 
 import estilo
@@ -496,7 +496,20 @@ def _nitida(p, c, t, v, d):
     _lleno(p, c)
     p.drawRoundedRect(r, 13, 13)
     adentro = r.adjusted(7, 7, -7, -7)
-    n = max(3, round(d.get("n", 12)))
+    pm = _mosaico(max(3, round(d.get("n", 12))), min(1000, math.ceil(p.deviceTransform().m11() * adentro.width() / 40) * 40 or 40))
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    p.drawPixmap(adentro, pm, QRectF(pm.rect()))
+
+
+@lru_cache(maxsize=48)
+def _mosaico(n, ancho):
+    """La foto en cuadritos, de ese ancho en píxeles (son cientos: se pintan una vez, no en cada cuadro)."""
+    adentro = QRectF(0, 0, 68, 62)
+    pm = QPixmap(ancho, round(ancho * 62 / 68))
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.scale(ancho / 68, ancho / 68)
     lado = adentro.width() / n
     filas = math.ceil(adentro.height() / lado)
     camino = QPainterPath()
@@ -516,8 +529,8 @@ def _nitida(p, c, t, v, d):
             else:
                 continue
             p.fillRect(QRectF(adentro.left() + i * lado, adentro.top() + j * lado, lado + 0.3, lado + 0.3), QColor(color))
-    p.setRenderHint(QPainter.Antialiasing, True)
-    p.setClipping(False)
+    p.end()
+    return pm
 
 
 def _pelota(p, c, t, v, d):
@@ -734,21 +747,52 @@ def rodar(p, punto, valor, px, color, dpr, peso=600, espacio=-0.028):
     p.restore()
 
 
-@lru_cache(maxsize=10)
-def marca(nombre, lado, dpr, giro=-12):
-    """Un dibujo enorme, todo blanco, para ponerlo casi transparente de fondo (se hace una vez por tamaño)."""
-    pm = QPixmap(math.ceil(lado * dpr), math.ceil(lado * dpr))
-    pm.setDevicePixelRatio(dpr)
-    pm.fill(Qt.transparent)
-    p = QPainter(pm)
-    p.translate(lado / 2, lado / 2)
-    p.rotate(giro)
-    dibujar(p, nombre, QRectF(-lado * 0.41, -lado * 0.41, lado * 0.82, lado * 0.82), "white")
-    p.resetTransform()
-    p.setCompositionMode(QPainter.CompositionMode_SourceIn)
-    p.fillRect(QRectF(0, 0, lado, lado), QColor("white"))
-    p.end()
-    return pm
+@lru_cache(maxsize=4)
+def silueta(nombre, giro=-12):
+    """El contorno del dibujo de un evento, en un cuadro de 100 × 100."""
+    def raya(f, ancho):
+        s = QPainterPathStroker()
+        s.setWidth(ancho)
+        s.setCapStyle(Qt.RoundCap)
+        s.setJoinStyle(Qt.RoundJoin)
+        return s.createStroke(f)
+
+    def con(hacer, *datos):
+        f = QPainterPath()
+        getattr(f, hacer)(*datos)
+        return f
+    if nombre == "boda":
+        partes = [raya(con("addEllipse", QPointF(x, 60), 23, 23), 9) for x in (34, 66)]
+        partes.append(con("addPolygon", QPolygonF([QPointF(66 + x, 27 + y) for x, y in ((-13, -7), (-6, -14), (6, -14), (13, -7), (0, 10), (-13, -7))])))
+    elif nombre == "xv":
+        f = con("addPolygon", QPolygonF([QPointF(x, y) for x, y in ((17, 74), (11, 34), (32, 53), (50, 24), (68, 53), (89, 34), (83, 74), (17, 74))]))
+        partes = [f, raya(f, 7), con("addRoundedRect", QRectF(15, 82, 70, 9), 4.5, 4.5)]
+        partes += [con("addEllipse", QPointF(x, y), r, r) for x, y, r in ((11, 29, 6.5), (50, 18, 8), (89, 29, 6.5))]
+    else:
+        f = con("addPolygon", QPolygonF([QPointF(50 + r * math.cos(a), 52 + r * math.sin(a)) for r, a in (
+            (43 if i % 2 == 0 else 20, math.radians(-90 + i * 36)) for i in range(11))]))
+        partes = [f, raya(f, 7)]
+    todo = partes[0]
+    for f in partes[1:]:
+        todo = todo.united(f)
+    t = QTransform()
+    t.translate(50, 50)
+    t.rotate(giro)
+    t.scale(0.82, 0.82)
+    t.translate(-50, -50)
+    return t.map(todo)
+
+
+def marca(p, nombre, r, opacidad):
+    """El dibujo enorme y casi transparente del fondo. Es un solo trazo relleno: una imagen así de grande, medio transparente,
+    tarda varias veces más en ponerse."""
+    color = QColor("white")
+    color.setAlphaF(max(0.0, min(1.0, opacidad)))
+    p.save()
+    p.translate(r.topLeft())
+    p.scale(r.width() / 100, r.height() / 100)
+    p.fillPath(silueta(nombre), color)
+    p.restore()
 
 
 def del_evento(evento):
