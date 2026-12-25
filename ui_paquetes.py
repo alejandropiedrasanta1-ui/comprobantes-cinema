@@ -917,12 +917,13 @@ class _Tablero(QWidget):
             p.restore()
             if abre > 0.35 and r.width() > r.height() * 1.5:
                 p.setClipRect(r.adjusted(0, 0, -6 * k, 0), Qt.IntersectClip)
-                p.setOpacity(p.opacity() * _lim((abre - 0.35) / 0.6) * _lim(b.entra.x))
+                ve = _lim((abre - 0.35) / 0.6) if c.abre.meta else _lim((abre - 0.72) / 0.28)      # (al cerrarse se van antes de cruzarse)
+                p.setOpacity(p.opacity() * ve * _lim(b.entra.x))
                 f = estilo.chica(_lim(b.h.meta * 0.33, 10.5, 21.0), 500)
                 m = QFontMetricsF(f)
-                # (se mide con el ancho al que va, para que el nombre no se corte distinto mientras crece)
+                # (se mide con el ancho al que va, para que el nombre no se corte distinto mientras crece; al cerrarse se va borrando)
                 self._texto(p, QPointF(r.left() + r.height() * 0.98, r.center().y() + (m.ascent() - m.descent()) / 2),
-                            m.elidedText(b.titulo, Qt.ElideRight, b.w.meta - b.h.meta * 0.98 - 10 * k), f, linea)
+                            m.elidedText(b.titulo, Qt.ElideRight, max(b.w.meta, b.w.x) - b.h.meta * 0.98 - 10 * k), f, linea)
         p.restore()
 
     def _pintar_extra(self, p, x):

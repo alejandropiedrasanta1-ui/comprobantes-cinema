@@ -6,7 +6,7 @@ hasta el dato que toca y lo demás son barras que se abren al avanzar (o al toca
 import math
 
 from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QRectF, QSizeF, QTimer, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPixmap
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import QWidget
 
 import enviar
@@ -31,7 +31,8 @@ class _Barras(QWidget):
 
     def __init__(self, cfg, parent=None):
         super().__init__(parent)
-        self.cfg, self.actual, self.k, self.t = cfg, None, 1.0, 0.0
+        self.cfg, self._actual, self.k, self.t = cfg, None, 1.0, 0.0
+        self._antes, self.vierte = None, 1.0      # la que estaba elegida se vacía mientras la nueva se llena
         self._encima, self.extras = -1, []        # extras: [(nombre, ícono)] de este cliente
         self.subiendo, self.elige, self.ola, self.cayendo = True, 0.0, -1.0, 1.0      # cayendo: 0 a 1, los servicios al abrir
         self._laminas = {}
@@ -39,11 +40,49 @@ class _Barras(QWidget):
         self.setFocusPolicy(Qt.StrongFocus)
         self.hide()
 
+    @property
+    def actual(self):
+        return self._actual
+
+    @actual.setter
+    def actual(self, clave):
+        if clave == self._actual:
+            return
+        self._antes, self._actual = self._actual, clave
+
+        def paso(v):
+            self.vierte = v
+            self.update()
+        estilo.animar(self, "_ani_vierte", 0.0, 1.0, 460 if self.isVisible() and self.t > 0.9 else 0, paso, QEasingCurve.OutCubic)
+
+    def _liquido(self, r, lleno):
+        """La parte de la barra que ya está llena, con su olita."""
+        y = r.bottom() - 60 - (r.height() - 60) * lleno
+        ola = 9 * self.k * math.sin(math.pi * self.vierte)
+        camino = QPainterPath(QPointF(r.left(), r.bottom()))
+        for n in range(13):
+            x = r.left() + r.width() * n / 12
+            camino.lineTo(QPointF(x, y + ola * math.sin(n / 12 * 2 * math.pi + self.vierte * 9)))
+        camino.lineTo(QPointF(r.right(), r.bottom()))
+        camino.closeSubpath()
+        return camino
+
     def mover(self, abrir, al_terminar=None):
+        """al_terminar: al cerrar, cuando las barras ya van a medio irse (para que lo que sigue no espere en blanco)."""
         estilo.reservar(460)
+        falta = [al_terminar]
+
+        def ya():
+            hacer, falta[0] = falta[0], None
+            if hacer:
+                hacer()
+
         def paso(v):
             self.t = v
             self.update()
+            if not abrir and v < 0.45:
+                ya()
+
         def caer(v):
             self.cayendo = v
             self.update()
@@ -55,7 +94,7 @@ class _Barras(QWidget):
             self.setFocus()
         estilo.animar(self, "_ani", self.t, 1.0 if abrir else 0.0, 560 if abrir else 280, paso,
                       QEasingCurve.Linear if abrir else QEasingCurve.InCubic,
-                      None if abrir else lambda: (self.hide(), al_terminar and al_terminar()))
+                      None if abrir else lambda: (ya(), self.hide()))
 
     def _cajas(self):
         paq = self.cfg["paquetes"]
@@ -128,18 +167,28 @@ class _Barras(QWidget):
             if r.top() >= self.height():
                 continue
             si, encima = clave == self.actual, i == self._encima
-            if self.cayendo >= 1:
-                p.drawPixmap(r.topLeft(), self._lamina(clave, paq, r, si, encima, fondo))
-                continue
-            p.drawPixmap(r.topLeft(), self._lamina(clave, paq, r, si, encima, fondo, vacia=True))        # al abrir, le caen adentro
-            tinta = QColor(estilo.TINTA) if si else QColor("white")
-            for j, (icono, b) in enumerate(self._bloques(paq, r)):
-                u = (self.cayendo * 1.28 - 0.26 - i * 0.07 - j * 0.03) / 0.46
-                if u > 0:
-                    p.setOpacity(min(1.0, u * 5))
-                    self._bloque(p, icono, b.translated(r.left(), r.top() - cae(u) * max(0.0, b.top() - 140 * k)), tinta)
-            p.setOpacity(1.0)
+            if self.vierte < 1 and (si or clave == self._antes):      # se llena de mango desde el piso, o se vacía
+                self._barra(p, i, clave, paq, r, False, encima, fondo)
+                p.save()
+                p.setClipPath(self._liquido(r, self.vierte if si else 1 - self.vierte))
+                self._barra(p, i, clave, paq, r, True, encima, fondo)
+                p.restore()
+            else:
+                self._barra(p, i, clave, paq, r, si, encima, fondo)
         p.end()
+
+    def _barra(self, p, i, clave, paq, r, si, encima, fondo):
+        """Una barra; al abrir, sus servicios le van cayendo adentro."""
+        if self.cayendo >= 1:
+            return p.drawPixmap(r.topLeft(), self._lamina(clave, paq, r, si, encima, fondo))
+        p.drawPixmap(r.topLeft(), self._lamina(clave, paq, r, si, encima, fondo, vacia=True))
+        tinta = QColor(estilo.TINTA) if si else QColor("white")
+        for j, (icono, b) in enumerate(self._bloques(paq, r)):
+            u = (self.cayendo * 1.28 - 0.26 - i * 0.07 - j * 0.03) / 0.46
+            if u > 0:
+                p.setOpacity(min(1.0, u * 5))
+                self._bloque(p, icono, b.translated(r.left(), r.top() - cae(u) * max(0.0, b.top() - 140 * self.k)), tinta)
+        p.setOpacity(1.0)
 
     def _bloques(self, paq, r):
         """[(ícono, su lugar desde la esquina de la barra)]: apilados desde abajo, como en la página Paquetes."""
@@ -361,6 +410,7 @@ class NuevoInterface(PaginaFrase):
 
         def hacer():
             self.poner_evento(nuevo)
+            self.vista.barrer()
             self._cambio()
             self.titulo_cambiado.emit()
         telon = getattr(self.window(), "telon", None)
@@ -453,6 +503,7 @@ class NuevoInterface(PaginaFrase):
         self.total.setValue(int(self.cfg["paquetes"][clave]["precio"] + self._total_extras()) if clave else 0)
         self._armar()
         if desde_usuario:
+            self.vista.barrer()
             self._cambio()
 
     def _catalogo_extras(self):

@@ -15,7 +15,7 @@ import tempfile
 from pathlib import Path
 
 APP = "Comprobantes Cinema Productions"
-VERSION = "3.9.0"
+VERSION = "3.10.0"
 ES_WINDOWS = sys.platform.startswith("win")
 ES_MAC = sys.platform == "darwin"
 CONGELADO = getattr(sys, "frozen", False)

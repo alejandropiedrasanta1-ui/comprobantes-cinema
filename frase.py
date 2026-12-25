@@ -517,6 +517,7 @@ class Frase(QWidget):
         self.hasta, self.sueltos = None, frozenset()
         self._puestas, self._entrando, self._barras, self._encima = None, {}, {}, -1
         self._luz = 1.0                      # la luz que recorre los renglones que faltan
+        self._vistas, self._corre, self._corrido = {}, {}, 0.0      # dónde se ve cada cosa, y las que van corriéndose
         self.setMouseTracking(True)
 
     def poner_color(self, color, suave):
@@ -530,7 +531,7 @@ class Frase(QWidget):
 
     def poner(self, lineas):
         antes = set(self.huecos())
-        self.lineas = lineas
+        self.lineas, self._vistas = lineas, {}
         ahora = self.huecos()
         for h in antes - set(ahora):
             h.hide()
@@ -713,8 +714,35 @@ class Frase(QWidget):
             px = max(self.PX_MIN, px - max(1, round(px * 0.04)))
         px, _, _, _, puestas, m, alto_r = elegido
         self._probar(px)                     # (deja los huecos medidos con ese tamaño)
+        igual = px == self.px and self.isVisible() and not self._entrando
         self.px, self._puestas = px, (puestas, m, alto_r)
+        self._correr(igual)
         self._colocar()
+
+    @staticmethod
+    def _llaves(puestas):
+        """Cada cosa con su nombre: el espacio mismo, o qué texto es de su renglón."""
+        n = {}
+        for pieza in puestas:
+            if pieza[0] == "hueco":
+                yield pieza[1], pieza
+            else:
+                n[pieza[5]] = n.get(pieza[5], 0) + 1
+                yield (pieza[5], n[pieza[5]]), pieza
+
+    def _correr(self, igual):
+        """Un dato creció o se acortó: lo que va a su derecha se corre a su nuevo lugar en vez de brincar."""
+        self._corre = {}
+        if igual:
+            for llave, (_, _, x, y, *_) in self._llaves(self._puestas[0]):
+                antes = self._vistas.get(llave)
+                if antes is not None and abs(antes[1] - y) < 0.5 and abs(antes[0] - x) > 1:
+                    self._corre[llave] = antes[0] - x
+        if self._corre:
+            def paso(v):
+                self._corrido = v
+                self._colocar()
+            estilo.animar(self, "_ani_corre", 1.0, 0.0, 190, paso, QEasingCurve.OutCubic)
 
     def _colocar(self):
         """Pone cada cosa en su sitio; los renglones que están entrando, un poco más abajo y a medio aparecer."""
@@ -723,7 +751,9 @@ class Frase(QWidget):
         puestas, m, alto_r = self._puestas
         self._pintar, self._barras = [], {}
         h_hueco = math.ceil(m.height())
-        for tipo, que, x, y, w, fila in puestas:
+        for llave, (tipo, que, x, y, w, fila) in self._llaves(puestas):
+            x += self._corre.get(llave, 0.0) * self._corrido
+            self._vistas[llave] = (x, y)
             ve, t = self.se_ve(fila), self._entrando.get(fila, 1.0)
             base = y + (alto_r - m.height()) / 2 + m.ascent() + (1 - t) * alto_r * 0.24
             if hasattr(que, "SIN_AIRE"):          # el dibujo del renglón se ve siempre: apagado mientras no le toca

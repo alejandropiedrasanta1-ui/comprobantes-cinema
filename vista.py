@@ -8,7 +8,7 @@ import traceback
 
 from PySide6.QtCore import (QAbstractAnimation, QEasingCurve, QEvent, QObject, QPointF, QRectF, Qt, QTimer,
                             QVariantAnimation, Signal, Slot)
-from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPen, QPixmap, QRegion
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 from qfluentwidgets import SmoothScrollArea
 
@@ -42,6 +42,7 @@ class _Lienzo(QWidget):
         self.banda = None      # 0 → 1: por dónde va la luz mientras se genera (None: no se está generando)
         self._imprimiendo = False
         self._pasar, self._vieja, self._hacia, self._hoja = 0, None, 1, 1.0      # al cambiar de comprobante (ver Vista.pasar)
+        self._barrer, self._barrida = False, 1.0      # lo que cambió se revela de arriba abajo (ver Vista.barrer)
         self._foco = self._flash = 0.0      # las esquinas de la cámara que enfocan, y el flash al quedar listo
 
     def vaciar(self):
@@ -74,7 +75,17 @@ class _Lienzo(QWidget):
             def ya():
                 self._vieja = None
             estilo.animar(self, "_ani_hoja", 0.0, 1.0, 340, hoja, QEasingCurve.OutQuart, ya)
-        self._pasar = 0
+        elif anterior is not None and self._barrer and self.isVisible() and anterior.size() == pm.size():
+            self._vieja = anterior
+
+            def baja(v):
+                self._barrida = v
+                self.update()
+
+            def listo():
+                self._vieja = None
+            estilo.animar(self, "_ani_barrida", 0.0, 1.0, 420, baja, QEasingCurve.InOutSine, listo)
+        self._pasar, self._barrer = 0, False
         if anterior is None:
             estilo.animar(self, "_ani_e", 0.0, 1.0, 520, self._paso_e, QEasingCurve.OutQuart)
         else:
@@ -155,6 +166,8 @@ class _Lienzo(QWidget):
         if self._hoja < 1 and self._vieja is not None and not self.escalando:      # otra hoja: la de antes se va por detrás
             t, c = self._hoja, r.center()
             p.save()
+            if t * 3.4 >= 1:                 # (la nueva ya la tapa: basta con dibujarle la orilla)
+                p.setClipRegion(QRegion(self.rect()) - QRegion(r.adjusted(66, 66, -66, -66).toRect()))
             p.setOpacity(1 - t)
             p.translate(c + QPointF(-self._hacia * 30 * t, 0))
             p.rotate(-self._hacia * 1.5 * t)
@@ -180,6 +193,18 @@ class _Lienzo(QWidget):
         if self.escalando and self.fuente is not None and not self.fuente.isNull():
             p.setRenderHint(QPainter.SmoothPixmapTransform)   # zoom animándose: la original, al vuelo
             p.drawImage(r, self.fuente, QRectF(self.fuente.rect()))
+        elif self._barrida < 1 and self._vieja is not None and self._hoja >= 1:      # una luz baja y deja atrás lo nuevo
+            y = r.top() + r.height() * self._barrida
+            p.drawImage(r.topLeft(), self._vieja)
+            p.save()
+            p.setClipRect(QRectF(r.left(), r.top(), r.width(), y - r.top()))
+            p.drawImage(r.topLeft(), self.pm)
+            p.restore()
+            h = r.height() * 0.09
+            luz = QLinearGradient(0, y - h, 0, y)
+            luz.setColorAt(0, QColor(255, 201, 61, 0))
+            luz.setColorAt(1, QColor(255, 201, 61, 120))
+            p.fillRect(QRectF(r.left(), max(r.top(), y - h), r.width(), min(h, y - r.top())), luz)
         else:
             p.drawImage(r.topLeft(), self.pm)
         if self.banda is not None:           # generando: una luz baja por el papel, como si se imprimiera
@@ -319,6 +344,7 @@ class Vista(QWidget):
         self.pendiente = False
         self.fija = False           # se ve una imagen terminada: las vistas que lleguen tarde se descartan
         self.n = 0
+        self._barre = None        # desde qué vista se revela con la luz (ver barrer)
         self.hay = False            # ya se vio alguna
         self.error = ""
         self.pix = None
@@ -424,6 +450,8 @@ class Vista(QWidget):
         self.ocupada = False
         if not self.fija:
             self.hay, self.error = True, ""
+            if self._barre is not None and n > self._barre:      # (la que ya venía en camino no trae el cambio)
+                self.lienzo._barrer, self._barre = True, None
             self._poner(imagen)
             self.vista_nueva.emit()
         if self.pendiente:
@@ -458,6 +486,11 @@ class Vista(QWidget):
     def pasar(self, hacia):
         """La próxima imagen es otro comprobante: entra por ese lado (1: derecha, -1: izquierda) encima del que se ve."""
         self.lienzo._pasar = hacia
+
+    def barrer(self):
+        """Lo próximo que se dibuje con los datos de ahora se revela con una luz que baja (otro paquete, la captura…). Lo que se
+        va escribiendo no: eso se ve al instante."""
+        self._barre = self.n
 
     def imprimir(self, si):
         """Mientras se genera el comprobante (ver _Lienzo.imprimir)."""

@@ -632,6 +632,8 @@ class PaginaFrase(QWidget):
     def recibir_foto(self, dibujo, ruta):
         """La captura vuela desde donde se soltó (o desde el centro, si se pegó) hasta su renglón, y ahí se queda."""
         self.foto.quitar()
+        if ruta:
+            self.vista.barrer()
         pm = mini(QPixmap(ruta), 520) if ruta else QPixmap()
         if pm.isNull():
             return dibujo.poner(img=None)

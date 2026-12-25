@@ -336,6 +336,8 @@ class Tira(QWidget):
         self.barras = {}                     # id → proporción pagada que se ve ahora (se anima al cobrar)
         self.palomas = {}                    # id → cuánto va de trazada su palomita (al terminar de pagar)
         self._abajo = -1
+        self.con_linea = False               # guardarle su lugar aunque lo que se ve quepa (al buscar: que nada brinque)
+        self._sobraba, self._ve_linea, self.caben = False, 1.0, 1
         self._en_linea = None                # x del mouse sobre la línea del tiempo
         self._sobre_linea = False
         self._jala_linea = None              # se está arrastrando: a qué distancia del centro de la ventanita se tomó
@@ -356,7 +358,7 @@ class Tira(QWidget):
 
     def _alto(self):
         """Hasta dónde llegan los días (debajo va la línea del tiempo)."""
-        return self.height() - (max(46.0, self.LINEA * self.k) if self._sobra() else 0)
+        return self.height() - (max(46.0, self.LINEA * self.k) if self.con_linea or self._sobra() else 0)
 
     def _sobra(self):
         return self._total() > self.width() + 1
@@ -377,12 +379,20 @@ class Tira(QWidget):
         n, W, base = len(self.clientes), self.width(), entre(366 * k, 190, 440)
         self.gana = 1.55 if W >= 800 else 1.3
         extra = self.gana - 1 if self.proximo >= 0 else 0.0
-        caben = max(1, int((W + self.sep - extra * base) // (base + self.sep)))
+        caben = self.caben = max(1, int((W + self.sep - extra * base) // (base + self.sep)))
         if n <= caben:
             self.ancho = min((W - self.sep * max(0, n - 1)) / max(1, n + extra), 520 * k) if n else base
         else:                       # se ve un pedazo del siguiente: invita a deslizar
             self.ancho = max(180.0, (W - caben * self.sep) / (caben + extra + 0.32))
         self._deslizar(self.rx.meta, animar=False)
+        sobra = self._sobra()
+        if sobra != self._sobraba:           # la línea del tiempo aparece poco a poco
+            self._sobraba = sobra
+
+            def paso(v):
+                self._ve_linea = v
+                self.update()
+            estilo.animar(self, "_ani_linea", 0.0, 1.0, 380 if sobra and self.isVisible() else 0, paso)
         self.update()
 
     def _limite(self):
@@ -816,7 +826,7 @@ class Tira(QWidget):
         n, W = len(self.clientes), self.width()
         base = entre(W / max(1, n) * 0.24, 1.6, 5.2 * max(0.8, k))
         alto = max(20.0, 30 * k)
-        tenue = 1.0 if self._entrada is None else entre(self._entrada - 0.7, 0.0, 1.0)
+        tenue = self._ve_linea if self._entrada is None else entre(self._entrada - 0.7, 0.0, 1.0)
         p.setOpacity(tenue)
         p.setPen(Qt.NoPen)
         p.setBrush(estilo.c("sup2") if self._jala_linea is None else estilo.c("sup3"))
@@ -1127,7 +1137,7 @@ class AgendaInterface(QWidget):
         self._t_hoy, self._con_hoy = 0.0, False
         self.tira.movida.connect(self._ver_boton_hoy)
         self.fiesta = Fiesta(self)
-        self._v_vacio = 0.0
+        self._v_vacio, self._silueta, self._vacio, self._buscado = 0.0, 0.0, False, ""      # (las columnas vacías: cuánto se ven)
         self.vida = Vida(self, self._quienes)
         self.buscar.textChanged.connect(lambda *_: self.vida.callar())
 
@@ -1179,6 +1189,7 @@ class AgendaInterface(QWidget):
         self.nuevo.setGeometry(W - m - w_nuevo, arriba - aire, w_nuevo, abajo - arriba + aire)
         self.tira.setGeometry(m, arriba - aire, W - 2 * m - w_nuevo - round(16 * k), abajo - arriba + aire)
         self.tira.medir(k)
+        self.tira.con_linea = getattr(self, "_sin_buscar", 0) > self.tira.caben      # (al buscar, la línea del tiempo guarda su lugar)
         # (la columna mango mide lo mismo que los días aunque debajo de ellos vaya la barrita)
         self.nuevo.resize(w_nuevo, round(self.tira._alto()))
         px = max(14, round(24 * k))
@@ -1192,7 +1203,7 @@ class AgendaInterface(QWidget):
         self._mover_hoy()
         self._ver_boton_hoy()
         self.b_todos.escalar(max(15, round(27 * k)))
-        self.b_todos.move(m + round(24 * k), abajo - round(24 * k) - self.b_todos.height())
+        self.b_todos.move(m + round(24 * k), round(self.tira.y() + self.tira._alto() - 24 * k) - self.b_todos.height())
         self.update()
 
     def _acomodar_arriba(self):
@@ -1247,22 +1258,35 @@ class AgendaInterface(QWidget):
             p.setFont(estilo.letra(px, 600, -0.028))
             p.setPen(estilo.c("texto"))
             p.drawText(donde, q(round(debe)))
-        if not self.tira.clientes:
+        if self._silueta > 0.01:
+            p.setOpacity(self._silueta)
             self._pintar_vacio(p, k)
         p.end()
+
+    def _ver_silueta(self, vacio):
+        if vacio:
+            self._buscado = self.buscar.text().strip()
+        if vacio == self._vacio:
+            return
+        self._vacio = vacio
+
+        def paso(v):
+            self._silueta = v
+            self.update()
+        estilo.animar(self, "_ani_silueta", self._silueta, float(vacio), 0 if not self.isVisible() else 300 if vacio else 150, paso)
 
     def _pintar_vacio(self, p, k):
         """Sin días que mostrar: tres columnas en silueta y qué pasó, en un dibujo."""
         t = self.tira.geometry().adjusted(0, Tira.AIRE, 0, 0)
         n, sep = 3, 16 * k
         w = min(366 * k, (t.width() - sep * (n - 1)) / n)
-        texto = self.buscar.text().strip()
+        texto, alto = self._buscado, self.tira._alto() - Tira.AIRE
         for i in range(n):
-            r = QRectF(t.x() + i * (w + sep), t.y(), w, t.height())
+            r = QRectF(t.x() + i * (w + sep), t.y(), w, alto)
             p.setPen(Qt.NoPen)
             p.setBrush(estilo.alfa(estilo.c("texto"), 15 - 4 * i))
             p.drawRoundedRect(r, 30 * k, 30 * k)
-        c = QRectF(t.x() + w / 2 - 75 * k, t.y() + t.height() / 2 - 75 * k, 150 * k, 150 * k)
+        c = QRectF(t.x() + w / 2 - 75 * k, t.y() + alto / 2 - 75 * k, 150 * k, 150 * k)
         u = self._v_vacio * 2 * math.pi
         if not self._todos:                  # todavía no hay nadie: lo que va a ir aquí
             for i, nombre in enumerate(("boda", "xv", "fiesta")):
@@ -1367,8 +1391,9 @@ class AgendaInterface(QWidget):
         opciones.append(("todos", "Todos", len(self._todos)))
         self.filtros.opciones = opciones if self._todos else []
         texto = self.buscar.text().strip()
-        lista = registro.buscar(self._todos, texto) if texto else \
-            {"viene": viene, "deben": deben, "todos": self._todos}[self.filtro]
+        sin_buscar = {"viene": viene, "deben": deben, "todos": self._todos}[self.filtro]
+        self._sin_buscar = len(sin_buscar)
+        lista = registro.buscar(self._todos, texto) if texto else sin_buscar
         antes = [c.id for c in self.tira.clientes]
         cambia = [c.id for c in lista] != antes
         estaban = self.tira.donde_estan() if cambia and mover and self.isVisible() and not getattr(self, "_congelado", False) else None
@@ -1377,6 +1402,7 @@ class AgendaInterface(QWidget):
         if nadie and self.b_todos.isHidden():
             self.b_todos.asomar(260)         # (después de que se vayan los días)
         self.b_todos.setVisible(nadie)
+        self._ver_silueta(not lista)
         self._acomodar()
         if texto and cambia:
             self.tira.desde(0)
