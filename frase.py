@@ -638,7 +638,7 @@ class Frase(QWidget):
                 def con_aire(pieza):
                     return pieza[0] == "hueco" and not hasattr(pieza[1], "SIN_AIRE")
                 hueco_antes = bool(puestas) and con_aire(puestas[-1]) and x > 0
-                sep = (esp - (px * PAD * 0.75 if hueco_antes else 0) - (px * PAD * 0.75 if con_aire(grupo[0]) else 0)
+                sep = (esp - (px * PAD * 0.75 if hueco_antes != con_aire(grupo[0]) else 0)
                        if espacio and x > 0 else 0)
                 if x > 0 and x + sep + ancho > W:
                     x, sep, y, partidos = 0.0, 0, y + alto_r, partidos + 1

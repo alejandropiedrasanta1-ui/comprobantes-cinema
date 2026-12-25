@@ -10,7 +10,7 @@ la captura es la foto misma. Todos se dibujan en un cuadro de 100 × 100."""
 import math
 
 from PySide6.QtCore import QEasingCurve, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import QWidget
 
 import estilo
@@ -436,6 +436,23 @@ def dibujar(p, nombre, r, color, t=1.0, v=0.0, **datos):
     p.restore()
 
 
+def dibujar_suave(p, nombre, r, color, opacidad, t=1.0, v=0.0, **datos):
+    """Como dibujar(), a medio aparecer: se pinta entero aparte, para que no se vean los cruces de sus partes."""
+    if opacidad >= 1:
+        return dibujar(p, nombre, r, color, t, v, **datos)
+    dpr, m = p.device().devicePixelRatioF(), r.width() * 0.2
+    pm = QPixmap(math.ceil((r.width() + 2 * m) * dpr), math.ceil((r.height() + 2 * m) * dpr))
+    pm.setDevicePixelRatio(dpr)
+    pm.fill(Qt.transparent)
+    q = QPainter(pm)
+    dibujar(q, nombre, QRectF(m, m, r.width(), r.height()), color, t, v, **datos)
+    q.end()
+    p.save()
+    p.setOpacity(p.opacity() * max(0.0, opacidad))
+    p.drawPixmap(QPointF(r.left() - m, r.top() - m), pm)
+    p.restore()
+
+
 def del_evento(evento):
     """El dibujo de cada tipo de evento."""
     e = (evento or "").lower()
@@ -511,10 +528,9 @@ class Dibujo(QWidget):
 
     def paintEvent(self, e):
         p = QPainter(self)
-        p.setOpacity(self.aparece)
         lado = min(self.width(), self.height() * 0.92)
-        dibujar(p, self.nombre, QRectF(0, (self.height() - lado) / 2, lado, lado), self.tinta, self.t, self.v,
-                fondo=self.color, **self.datos)
+        r = QRectF(0, (self.height() - lado) / 2, lado, lado)
+        dibujar_suave(p, self.nombre, r, self.tinta, self.aparece, self.t, self.v, fondo=self.color, **self.datos)
         p.end()
 
 

@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QLineEdit, QToolTip, QWidget
 
 import estilo
 import registro
-from dibujos import dibujar
+from dibujos import del_evento, dibujar, dibujar_suave
 from frase import cuando
 from piezas import Boton, entre
 from ui_comun import CTRL, MESES, q
@@ -275,6 +275,7 @@ class Tira(QWidget):
         self.ancho = self.sep = 0.0
         self.x = self._meta = 0.0            # cuánto está deslizada
         self.encima = self.foco = -1
+        self._salto = 1.0                    # el dibujo del día señalado: 0 → 1 mientras salta
         self.sin_contenido = None            # id del día que la cortina está abriendo o cerrando
         self.barras = {}                     # id → proporción pagada que se ve ahora (se anima al cobrar)
         self._abajo = -1
@@ -379,6 +380,11 @@ class Tira(QWidget):
             self.encima = i
             self.setCursor(Qt.PointingHandCursor if i >= 0 else Qt.ArrowCursor)
             self.setToolTip(self._ayuda(self.clientes[i]) if i >= 0 else "")
+            if i >= 0:
+                def paso(t):
+                    self._salto = t
+                    self.update(self.rect_de(i).toAlignedRect())
+                estilo.animar(self, "_ani_salto", 0.0, 1.0, 560, paso, QEasingCurve.Linear)
             self.update()
 
     @staticmethod
@@ -484,6 +490,13 @@ class Tira(QWidget):
         p.setFont(estilo.letra(50 * k))
         m = QFontMetricsF(p.font())
         p.drawText(QPointF(x, r.top() + 28 * k + m.ascent()), MESES[d.month - 1])
+        usado = m.horizontalAdvance(MESES[d.month - 1]) + (90 * k if lejos else 0)
+        lado = 60 * k
+        if usado + lado + 20 * k < ancho:          # qué se celebra: anillos, corona o estrella
+            dibujar(p, del_evento(c.evento), QRectF(r.right() - 32 * k - lado, r.top() + 30 * k, lado, lado), blanco,
+                    self._salto if i == self.encima else 1.0)
+            p.setPen(blanco)
+            p.setFont(estilo.letra(50 * k))
         if lejos:                        # otro año: se dice, chiquito
             w = m.horizontalAdvance(MESES[d.month - 1] + " ")
             p.setFont(estilo.chica(28 * k, 500))
@@ -649,8 +662,11 @@ class AgendaInterface(QWidget):
             p.setBrush(estilo.alfa(estilo.c("texto"), 15 - 4 * i))
             p.drawRoundedRect(r, 30 * k, 30 * k)
         c = QRectF(t.x() + w / 2 - 75 * k, t.y() + t.height() / 2 - 75 * k, 150 * k, 150 * k)
-        nombre = "mas" if not self._todos else "lupa" if texto else "hecho" if self.filtro == "deben" else "agenda"
-        dibujar(p, nombre, c, estilo.alfa(estilo.c("texto"), 150))
+        if not self._todos:                  # todavía no hay nadie: lo que va a ir aquí
+            for i, nombre in enumerate(("boda", "xv", "fiesta")):
+                dibujar_suave(p, nombre, c.translated(i * (w + sep), 0), estilo.c("texto"), 0.42 - 0.12 * i)
+            return
+        dibujar_suave(p, "lupa" if texto else "hecho" if self.filtro == "deben" else "agenda", c, estilo.c("texto"), 0.55)
         if texto and self._todos:
             p.setFont(estilo.letra(44 * k, 500))
             m = QFontMetricsF(p.font())

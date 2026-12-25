@@ -3,7 +3,7 @@ import sys
 import threading
 import traceback
 
-from PySide6.QtCore import QLibraryInfo, QLocale, Qt, QTimer, QTranslator
+from PySide6.QtCore import QLibraryInfo, QLocale, QRect, Qt, QTimer, QTranslator
 from PySide6.QtGui import QColor, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QLineEdit
 
@@ -253,8 +253,14 @@ class Ventana(MSFluentWindow):
         if hasattr(self, "telon") and self.telon.isVisible():
             self.telon.setGeometry(self.rect())
 
+    def systemTitleBarRect(self, size):
+        """(Mac) Los botones rojo, amarillo y verde van a la izquierda, a la altura del menú (la librería los pone a la derecha)."""
+        return QRect(8, 8, 75, size.height())
+
     def showEvent(self, e):
         super().showEvent(e)
+        if self.focusWidget() is None or self.focusWidget() is self.agenda.buscar:
+            self.agenda.tira.setFocus()      # (si no, en Mac el cursor nace en el buscador y la lupa se abre sola)
         if ES_MAC:   # a veces macOS los esconde al mostrar la ventana: se vuelven a poner
             QTimer.singleShot(150, lambda: self.setSystemTitleBarButtonVisible(True))
 

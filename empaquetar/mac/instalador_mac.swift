@@ -163,12 +163,15 @@ struct Letras {
     let chica: CTFontDescriptor?
 
     init(_ recursos: String) {
-        func leer(_ archivo: String) -> CTFontDescriptor? {
+        // peso: en una letra variable la primera es la más fina; hay que pedir el grosor (eje «wght»)
+        func leer(_ archivo: String, _ peso: CGFloat? = nil) -> CTFontDescriptor? {
             let url = URL(fileURLWithPath: recursos + "/" + archivo) as CFURL
             guard let lista = CTFontManagerCreateFontDescriptorsFromURL(url) as? [CTFontDescriptor] else { return nil }
-            return lista.first
+            guard let d = lista.first else { return nil }
+            guard let p = peso else { return d }
+            return CTFontDescriptorCreateCopyWithVariation(d, NSNumber(value: 0x77676874) as CFNumber, p)
         }
-        grande = leer("ClashDisplay-Variable.ttf")
+        grande = leer("ClashDisplay-Variable.ttf", 700)
         chica = leer("Poppins-SemiBold.ttf")
     }
 
