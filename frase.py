@@ -13,12 +13,13 @@ import re
 from datetime import date, timedelta
 
 from PySide6.QtCore import QDate, QEasingCurve, QEvent, QPoint, QPointF, QRectF, QSizeF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFontMetricsF, QImageReader, QLinearGradient, QPainter, QPalette
+from PySide6.QtGui import QColor, QFontMetricsF, QImageReader, QLinearGradient, QPainter, QPalette, QPixmap
 from PySide6.QtWidgets import QApplication, QFileDialog, QLineEdit, QWidget
 
 import arrastre
 import estilo
 import registro
+from dibujos import dibujar_suave
 from ui_comun import CTRL, DIAS, MESES, aviso
 from paneles import Calendario
 
@@ -90,6 +91,9 @@ class Hueco(QLineEdit):
     avanzar = Signal()
     aparece = 1.0            # 0 a 1 mientras su renglón entra
     tinta = "white"          # lo escrito y su raya (sobre mango, azul noche)
+    peso = 500
+    flaca = 0.0              # cuánto se recorta la pastilla arriba y abajo, en proporción de la letra
+    _todo = False            # está seleccionado entero
     _dentro = 0.0            # 0: con su raya · 1: la pastilla blanca (al entrar crece desde la raya)
 
     def __init__(self, vacio, parent=None):
@@ -103,6 +107,7 @@ class Hueco(QLineEdit):
         self.setContextMenuPolicy(Qt.DefaultContextMenu)
         self.textChanged.connect(self._cambio_texto)
         self.returnPressed.connect(self.avanzar)
+        self.selectionChanged.connect(self._pintar_colores)
         self._pintar_colores()
 
     def poner_color(self, color):
@@ -112,9 +117,10 @@ class Hueco(QLineEdit):
     def escalar(self, px):
         if px != self.px:
             self.px = px
-            self.setFont(estilo.letra(px))
+            self.setFont(estilo.letra(px, self.peso))
             pad = max(2, round(px * self.aire))
-            self.setTextMargins(pad - 2, 0, pad - 2, 0)      # (QLineEdit ya deja 2 px)
+            f = round(px * self.flaca)                       # (si no, el cursor se sale de la pastilla)
+            self.setTextMargins(pad - 2, f, pad - 2, f)      # (QLineEdit ya deja 2 px)
 
     def _cambio_texto(self, *_):
         self._error = False
@@ -125,7 +131,7 @@ class Hueco(QLineEdit):
         return self.text() or self.placeholderText()
 
     def medida(self):
-        m = QFontMetricsF(estilo.letra(self.px))
+        m = QFontMetricsF(estilo.letra(self.px, self.peso))
         return math.ceil(m.horizontalAdvance(self._texto_visible()) + 2 * max(2, round(self.px * self.aire))) + 3
 
     def marcar_error(self, si=True):
@@ -140,7 +146,9 @@ class Hueco(QLineEdit):
         pal.setColor(QPalette.Text, estilo.mezclar(self.tinta, lleno, t))
         pal.setColor(QPalette.PlaceholderText, estilo.mezclar(estilo.alfa(self.tinta, 190), estilo.alfa(lleno, 170), t))
         pal.setColor(QPalette.Base, Qt.transparent)
-        pal.setColor(QPalette.Highlight, estilo.alfa(self.color, 38))
+        # (todo seleccionado se tiñe la pastilla entera: solo lo escrito se veía como un bloque con orillas blancas)
+        self._todo = bool(self.text()) and self.selectedText() == self.text()
+        pal.setColor(QPalette.Highlight, estilo.alfa(self.color, 0 if self._todo else 38))
         pal.setColor(QPalette.HighlightedText, self.color)
         self.setPalette(pal)
 
@@ -165,7 +173,7 @@ class Hueco(QLineEdit):
         p = QPainter(self)
         p.setOpacity(self.aparece)
         _pintar_hueco(p, QRectF(self.rect()), self.px, 1.0 if self._error else self._dentro, not self.text(), self._error,
-                      aire=self.aire)
+                      aire=self.aire, flaca=self.flaca, pastilla=estilo.mezclar("white", self.color, 0.15 if self._todo else 0))
         if self.hasFocus() and self.aparece >= 1 and self._dentro >= 1:      # (el cursor, cuando la pastilla ya está)
             p.end()
             return super().paintEvent(e)
@@ -173,9 +181,9 @@ class Hueco(QLineEdit):
         # seleccionado quedaría del mismo color que el fondo
         pal, pad = self.palette(), max(2, round(self.px * self.aire))
         p.setRenderHint(QPainter.TextAntialiasing)
-        p.setFont(estilo.letra(self.px))
+        p.setFont(estilo.letra(self.px, self.peso))
         p.setPen(pal.color(QPalette.Text if self.text() else QPalette.PlaceholderText))
-        m = QFontMetricsF(estilo.letra(self.px))
+        m = QFontMetricsF(p.font())
         texto = m.elidedText(self._texto_visible(), Qt.ElideRight, self.width() - 2 * pad + 4)
         p.drawText(QPointF(pad, (self.height() - m.height()) / 2 + m.ascent()), texto)
         p.end()
@@ -185,20 +193,21 @@ class Hueco(QLineEdit):
         QTimer.singleShot(0, self, lambda: self.hasFocus() and self.selectAll())
 
 
-def _pintar_hueco(p, r, px, activo, vacio, error=False, sutil=False, aire=PAD):
+def _pintar_hueco(p, r, px, activo, vacio, error=False, sutil=False, aire=PAD, flaca=0.0, pastilla="white"):
     p.setRenderHint(QPainter.Antialiasing)
     p.setPen(Qt.NoPen)
     t = float(activo)
     if t >= 1:
-        p.setBrush(QColor(estilo.MANGO if error else "white"))
-        p.drawRoundedRect(r, px * 0.19, px * 0.19)
+        p.setBrush(QColor(estilo.MANGO if error else pastilla))
+        p.drawRoundedRect(r.adjusted(0, px * flaca, 0, -px * flaca), px * 0.19, px * 0.19)
         return
     m = QFontMetricsF(estilo.letra(px))
-    y = (r.height() - m.height()) / 2 + m.ascent() + px * 0.13
-    g = max(1.5, px * (0.04 if sutil else 0.066))
+    y = (r.height() - m.height()) / 2 + m.ascent() + px * 0.197          # (debajo de la cola de la Q y de la coma: no las corta)
+    g = max(1.5, px * (0.04 if sutil else 0.05))
     a, pad = 110 if sutil else 130 if vacio else 235, px * aire
     raya = QRectF(r.left() + pad, y, r.width() - 2 * pad, g)
     if t > 0:                    # de la raya a la pastilla
+        r = r.adjusted(0, px * flaca, 0, -px * flaca)
         raya = QRectF(raya.x() + (r.x() - raya.x()) * t, raya.y() + (r.y() - raya.y()) * t,
                       raya.width() + (r.width() - raya.width()) * t, raya.height() + (r.height() - raya.height()) * t)
         a, g = a + (255 - a) * t, g + (px * 0.38 - g) * t
@@ -516,6 +525,7 @@ class Frase(QWidget):
         self._pendiente = False
         self.hasta, self.sueltos = None, frozenset()
         self._puestas, self._entrando, self._barras, self._encima = None, {}, {}, -1
+        self._volo = None                    # el dibujo que llegó volando: ya está en su sitio
         self._luz = 1.0                      # la luz que recorre los renglones que faltan
         self._vistas, self._corre, self._corrido = {}, {}, 0.0      # dónde se ve cada cosa, y las que van corriéndose
         self.setMouseTracking(True)
@@ -568,13 +578,36 @@ class Frase(QWidget):
             self._entrando = {}
         self.acomodar()
 
-    def entrar(self, desde=0, cada=0.2):
+    def faltan(self):
+        """[(barra, fuerza, [(su dibujo ya pintado, dónde)])] de los renglones que todavía no se ven, en la página: para que lleguen
+        con ella (vuelo.Renglones)."""
+        o, filas, dpr = QPointF(self.pos()), [], self.devicePixelRatioF()
+        for i, r in self._barras.items():
+            dibujos = []
+            for x in self.lineas[i]:
+                if hasattr(x, "cuadro"):
+                    c = x.cuadro()
+                    pm = QPixmap(math.ceil(x.width() * dpr), math.ceil(x.height() * dpr))
+                    pm.setDevicePixelRatio(dpr)
+                    pm.fill(Qt.transparent)
+                    p = QPainter(pm)
+                    dibujar_suave(p, x.nombre, c, x.tinta, 0.34, 1.0, 0.0, fondo=x.color, **x.datos)
+                    p.end()
+                    dibujos.append((pm, QPointF(x.pos()) + o))
+            filas.append((r.translated(o), max(12, 34 - 5 * (i - self.hasta)), dibujos))
+        return filas
+
+    def entrar(self, desde=0, cada=0.2, volo=None):
         """Los renglones suben uno tras otro (al abrir la página). desde: los anteriores ya están en su sitio. cada: cuánto
-        espera cada uno al anterior."""
+        espera cada uno al anterior. volo: el dibujo que llegó volando con la página, igual que los renglones que faltan."""
+        self._volo = volo
         self._entran([i for i in range(desde, len(self.lineas)) if self.se_ve(i)], cada)
         for i, linea in enumerate(self.lineas[desde:]):
             for x in linea:
-                if hasattr(x, "saltar"):               # y sus dibujos saltan a su lugar, uno tras otro
+                if volo is not None and (x is volo or not self.se_ve(desde + i)):
+                    if x is volo:
+                        x.saltar(620, desde=0.4)       # (vuelo.Mas.LLEGA: le falta la piedra)
+                elif hasattr(x, "saltar"):             # y sus dibujos saltan a su lugar, uno tras otro
                     x.saltar(620, round(300 * cada) * i)
 
     def palabras(self, fila):
@@ -764,6 +797,8 @@ class Frase(QWidget):
             self._vistas[llave] = (x, y)
             ve, t = self.se_ve(fila), self._entrando.get(fila, 1.0)
             base = y + (alto_r - m.height()) / 2 + m.ascent() + (1 - t) * alto_r * 0.24
+            if que is self._volo:
+                base, t = base - (1 - t) * alto_r * 0.24, 1.0
             if hasattr(que, "SIN_AIRE"):          # el dibujo del renglón se ve siempre: apagado mientras no le toca
                 que.setGeometry(round(x), round(base - m.ascent()), math.ceil(w), h_hueco)
                 t = t if ve else 0.34

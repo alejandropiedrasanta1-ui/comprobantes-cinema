@@ -1,11 +1,12 @@
 // =============================================================================================================================
 // Contents/MacOS/instalar de «Instalar Comprobantes.app» (la app del .dmg): la ventana del instalador, NATIVA (AppKit + SwiftUI).
-// Mismo método que el de CineCaptions (v5.92, a su vez de CineSlide): un doble clic → instala → se cierra → abre Comprobantes y
-// queda en el Dock. Simple, sin contraseña.
+// Mismo método que el de CineCaptions (v5.92, a su vez de CineSlide): un doble clic → se elige la carpeta → instala → se cierra →
+// abre Comprobantes y queda en el Dock. Simple, sin contraseña.
 // - Si Comprobantes Cinema ya está instalado con esta versión o una más nueva, solo lo abre.
-// - Si no: el mismo diseño que el instalador de Windows, casi sin texto. Una mancha mango cruza la ventana (es el progreso), el
-//   número gigante cambia de color al tocarla y el programa, los días, los comprobantes y las copias llueven en una carpeta.
-//   Pasos: 1) Comprobantes en Aplicaciones (o en ~/Aplicaciones si no hay permiso), 2) la app en el Dock. Al terminar, «Listo.»,
+// - Si no: el mismo diseño que el instalador de Windows, casi sin texto. Primero «¿Dónde?»: ya viene puesta Aplicaciones (o donde
+//   está la versión anterior) y se puede cambiar. Después una mancha mango cruza la ventana (es el progreso), el número gigante
+//   cambia de color al tocarla y el programa, los días, los comprobantes y las copias llueven en una carpeta.
+//   Pasos: 1) Comprobantes en esa carpeta, 2) la app en el Dock. Al terminar, «Listo.»,
 //   sale el comprobante de la carpeta, todo se guarda y el ícono salta sobre ella hasta que el programa ya abrió; entonces se
 //   cierra y expulsa el disco. Si falla: el motivo y «Cerrar».
 // - No descarga nada: el programa completo va en el disco (letras, diseños y lo que necesita para dibujar los comprobantes).
@@ -13,7 +14,9 @@
 //   macOS no revisa cientos de MB antes de mostrar la ventana (aparece al instante). Si macOS la abre «trasladada»
 //   (App Translocation: una copia aparte, sin lo que tiene al lado), se busca en el disco montado (/Volumes/Comprobantes…).
 // - ⌘Q se puede siempre: copia a «….app.nuevo» y recién al final cambia el nombre (nunca queda nada a medias).
+// - Si la versión anterior estaba en otra carpeta, esa copia se va a la Papelera (los datos no están ahí: no se tocan).
 //   instalar --demo | --demo-error      simula una instalación (para ver el diseño y sacar capturas)
+//   instalar --carpeta <ruta>           empieza con esa carpeta elegida;  --instalar: y a los 3 segundos sigue solo (para probarlo)
 // Lo compila empaquetar/crear_instalador_mac.sh en una Mac (swiftc, solo arm64: Apple Silicon); Windows no puede.
 // =============================================================================================================================
 import AppKit
@@ -34,8 +37,9 @@ let MANGO = Color(hex: 0xFFC93D), TINTA = Color(hex: 0x1B2140), MENTA = Color(he
 let NOMBRE = "Comprobantes Cinema"
 let APP = NOMBRE + ".app"
 let OCULTA = "." + APP
+let ID_APP = "com.cinemaproductions.comprobantes"
 let BINARIO = "Contents/MacOS/" + NOMBRE
-let PASOS = ["Comprobantes en Aplicaciones", "App en el Dock"]
+let PASOS = ["Comprobantes en su carpeta", "App en el Dock"]
 let NPASOS = 2
 // porcentaje al empezar y al terminar cada paso (0 = preparar) y segundos típicos: dentro de un paso la barra avanza sola hacia
 // su final sin llegar, así nunca se ve detenida; mientras copia, sigue los MB copiados
@@ -56,14 +60,54 @@ func versionDe(_ app: String) -> String? {
 
 func esApp(_ ruta: String) -> Bool { FileManager.default.isExecutableFile(atPath: ruta + "/" + BINARIO) }
 
-// la instalada MÁS NUEVA (puede haber dos: la de /Applications y la de este usuario en ~/Applications)
+// la instalada MÁS NUEVA, en la carpeta que sea: la que se eligió la última vez, las de siempre y las que conoce macOS (la del
+// disco no cuenta: se llama distinto, con un punto)
 func appInstalada() -> String? {
+    var rutas: [String] = ["/Applications/" + APP, HOME + "/Applications/" + APP]
+    if let c = UserDefaults.standard.string(forKey: "carpeta") { rutas.append(c + "/" + APP) }
+    for u in NSWorkspace.shared.urlsForApplications(withBundleIdentifier: ID_APP) { rutas.append(u.path) }
     var mejor: (ruta: String, v: Int)? = nil
-    for ruta in ["/Applications/" + APP, HOME + "/Applications/" + APP] where esApp(ruta) {
+    for ruta in rutas where (ruta as NSString).lastPathComponent == APP && !ruta.contains("/.Trash") && esApp(ruta) {
         let v = numeroVersion(versionDe(ruta) ?? "0")
         if mejor == nil || v > mejor!.v { mejor = (ruta, v) }
     }
     return mejor?.ruta
+}
+
+// ¿se puede instalar ahí? (que deje escribir y, si ya está el programa, cambiarlo)
+func seDeja(_ carpeta: String) -> Bool {
+    let fm = FileManager.default
+    var esCarpeta: ObjCBool = false
+    guard fm.fileExists(atPath: carpeta, isDirectory: &esCarpeta), esCarpeta.boolValue, fm.isWritableFile(atPath: carpeta) else { return false }
+    let puesta = carpeta + "/" + APP
+    return !fm.fileExists(atPath: puesta) || fm.isWritableFile(atPath: puesta)
+}
+
+func nombreDe(_ carpeta: String) -> String { FileManager.default.displayName(atPath: carpeta) }
+
+// Deja el programa en el Dock, una sola vez y apuntando a donde quedó (si estaba de otra carpeta, se cambia en su mismo lugar)
+func ponerEnDock(_ app: String) -> Bool {
+    let dominio = "com.apple.dock" as CFString, clave = "persistent-apps" as CFString
+    CFPreferencesAppSynchronize(dominio)
+    let guardado = CFPreferencesCopyAppValue(clave, dominio)
+    guard var puestas = (guardado == nil ? [] : guardado as? [[String: Any]]) else { return false }      // (no se entiende: no se toca)
+    func ruta(_ x: [String: Any]) -> String {
+        let ficha = x["tile-data"] as? [String: Any]
+        let archivo = ficha?["file-data"] as? [String: Any]
+        let texto = archivo?["_CFURLString"] as? String ?? ""
+        return texto.hasPrefix("file:") ? (URL(string: texto)?.path ?? texto) : texto
+    }
+    let nuestras: [Int] = puestas.indices.filter { (ruta(puestas[$0]) as NSString).lastPathComponent == APP }
+    if nuestras.count == 1 && ruta(puestas[nuestras[0]]) == app { return true }
+    let donde: Int = nuestras.first ?? puestas.count
+    for i in nuestras.reversed() { puestas.remove(at: i) }
+    let archivo: [String: Any] = ["_CFURLString": app, "_CFURLStringType": 0]
+    let nueva: [String: Any] = ["tile-data": ["file-data": archivo], "tile-type": "file-tile"]
+    puestas.insert(nueva, at: min(donde, puestas.count))
+    CFPreferencesSetAppValue(clave, puestas as CFArray, dominio)
+    let bien = CFPreferencesAppSynchronize(dominio)
+    ejecutar("/usr/bin/killall", ["Dock"])
+    return bien
 }
 
 @discardableResult
@@ -112,7 +156,11 @@ func buscarPaquete(_ version: String) -> String? {
 final class Avance: ObservableObject {
     @Published var paso = 0
     @Published var aviso = ""
-    @Published var estado = "instalando"           // instalando | listo | error
+    @Published var estado = "elegir"               // elegir | instalando | listo | error
+    @Published var carpeta = ""                    // dónde se va a instalar
+    @Published var problema = ""                   // por qué ahí no se puede
+    var tCarpeta = Date()                          // cuándo se eligió (la carpeta da un brinco)
+    var tInstala = Date()                          // cuándo empezó a instalar
     @Published var mensaje = ""
     @Published var valor: Double = 0
     @Published var mbHecho: Double = 0
@@ -120,6 +168,12 @@ final class Avance: ObservableObject {
     @Published var abre: Date? = nil               // cuándo se pidió abrir el programa (al terminar)
     var tPaso = Date()
     var tEstado = Date()                           // cuándo terminó (o falló): de ahí sale su animación
+
+    func empezar() {
+        tInstala = Date()
+        tPaso = tInstala
+        estado = "instalando"
+    }
 
     func evento(_ tipo: String, _ texto: String = "") {
         guard estado == "instalando" else { return }
@@ -199,6 +253,23 @@ func mezcla(_ a: Double, _ b: Double, _ u: Double) -> Double { a + (b - a) * u }
 let ANCHO: CGFloat = 820, ALTO: CGFloat = 486
 let CX: Double = 636, CY: Double = 446, CK: Double = 0.92         // la carpeta: centro de su base y tamaño
 
+// algo que llega subiendo un poco, cuando le toca
+struct Llega<Contenido: View>: View {
+    let espera: Double
+    let contenido: Contenido
+    @State var ya = false
+
+    init(_ espera: Double, @ViewBuilder _ contenido: () -> Contenido) {
+        self.espera = espera
+        self.contenido = contenido()
+    }
+
+    var body: some View {
+        contenido.opacity(ya ? 1 : 0).offset(y: ya ? 0 : 16)
+            .onAppear { withAnimation(.easeOut(duration: 0.45).delay(espera)) { ya = true } }
+    }
+}
+
 struct VistaInstalador: View {
     @ObservedObject var av: Avance
     let version: String
@@ -206,25 +277,90 @@ struct VistaInstalador: View {
     let recibo: NSImage?
     let letras: Letras
     let inicio = Date()
+    let actualiza: Bool
+    let cambiar: () -> Void
+    let instalar: () -> Void
     let cerrar: () -> Void
 
+    // (los botones van fuera de lo que se dibuja 60 veces por segundo: así un clic nunca se pierde)
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { reloj in
-            let t = reloj.date.timeIntervalSince(inicio)
-            let te = reloj.date.timeIntervalSince(av.tEstado)
-            let ta: Double = av.abre == nil ? -1.0 : max(0.0, reloj.date.timeIntervalSince(av.abre!))
-            ZStack(alignment: .bottomLeading) {
+        ZStack(alignment: .bottomLeading) {
+            TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { reloj in
+                let t = reloj.date.timeIntervalSince(av.estado == "elegir" ? inicio : av.tInstala)
+                let te = reloj.date.timeIntervalSince(av.tEstado)
+                let tc = reloj.date.timeIntervalSince(av.tCarpeta)
+                let ta: Double = av.abre == nil ? -1.0 : max(0.0, reloj.date.timeIntervalSince(av.abre!))
                 Canvas(opaque: false, rendersAsynchronously: false) { ctx, _ in
-                    if av.estado == "listo" { listo(&ctx, te, ta) } else if av.estado == "error" { fallo(&ctx, te) } else { instalando(&ctx, t) }
+                    if av.estado == "elegir" {
+                        eligiendo(&ctx, t, tc)
+                    } else if av.estado == "listo" {
+                        listo(&ctx, te, ta)
+                    } else if av.estado == "error" {
+                        fallo(&ctx, te)
+                    } else {
+                        instalando(&ctx, t)
+                    }
                 }
-                if av.estado == "error" { textoError.opacity(frena((te - 0.6) / 0.5)) }
+                .accessibilityElement()
+                .accessibilityLabel(decir)
             }
-            .frame(width: ANCHO, height: ALTO)
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            if av.estado == "elegir" { controles }
+            if av.estado == "error" { Llega(0.6) { textoError } }
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(av.estado == "listo" ? "Comprobantes está instalado" : av.estado == "error" ? av.mensaje
-                            : "Instalando Comprobantes, \(Int(av.valor)) por ciento")
+        .frame(width: ANCHO, height: ALTO)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    var decir: String {
+        switch av.estado {
+        case "elegir": return "¿Dónde se instala Comprobantes?"
+        case "listo": return "Comprobantes está instalado"
+        case "error": return av.mensaje
+        default: return "Instalando Comprobantes, \(Int(av.valor)) por ciento"
+        }
+    }
+
+    // la carpeta elegida (se toca para cambiarla) y el botón
+    var controles: some View {
+        ZStack(alignment: .topLeading) {
+            Color.clear
+            Button(action: cerrar) {
+                Image(systemName: "xmark").font(.system(size: 12, weight: .bold)).foregroundColor(.white)
+                    .frame(width: 30, height: 30).background(Circle().fill(Color.white.opacity(0.14))).contentShape(Circle())
+            }
+            .buttonStyle(.plain).keyboardShortcut(.cancelAction).accessibilityLabel("Cerrar")
+            .padding(.leading, 20).padding(.top, 20)
+            Llega(0.45) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Button(action: cambiar) { ficha }
+                        .buttonStyle(.plain).keyboardShortcut("o", modifiers: .command).accessibilityLabel("Cambiar la carpeta: " + nombreDe(av.carpeta))
+                    Text(av.problema).font(letras.poppins(13)).foregroundColor(MANGO).lineLimit(1)
+                        .frame(width: 380, height: 38, alignment: .leading)
+                    Button(action: instalar) {
+                        Text(actualiza ? "Actualizar" : "Instalar").font(letras.clash(25)).foregroundColor(TINTA)
+                            .padding(.horizontal, 42).frame(height: 62).background(Capsule().fill(MANGO)).contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain).keyboardShortcut(.defaultAction)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            .padding(.leading, 42).padding(.bottom, 40)
+        }
+    }
+
+    var ficha: some View {
+        HStack(spacing: 14) {
+            Image(systemName: "folder.fill").font(.system(size: 22, weight: .semibold)).foregroundColor(MANGO)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(nombreDe(av.carpeta)).font(letras.poppins(18)).foregroundColor(.white).lineLimit(1)
+                Text(av.carpeta).font(letras.poppins(11.5)).foregroundColor(Color.white.opacity(0.68)).lineLimit(1).truncationMode(.middle)
+            }
+            Spacer(minLength: 8)
+            Text("Cambiar").font(letras.poppins(13)).foregroundColor(MANGO)
+        }
+        .padding(.horizontal, 20).frame(width: 384, height: 72)
+        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color.white.opacity(0.13)))
+        .contentShape(Rectangle())
     }
 
     var textoError: some View {
@@ -335,6 +471,16 @@ struct VistaInstalador: View {
         }
     }
 
+    // ---- ¿dónde?: lo que trae el programa cae en la carpeta y se queda asomado; al elegir otra, da un brinco
+    func eligiendo(_ c: inout GraphicsContext, _ t: Double, _ cambio: Double) {
+        c.fill(Path(CGRect(x: 0, y: 0, width: ANCHO, height: ALTO)), with: .color(BODA))
+        let abre: Double = frena((t - 0.2) / 0.5)
+        let brinco: Double = 0.07 * exp(-7.0 * cambio) * sin(20.0 * cambio)
+        let respira: Double = t > 2.0 ? 0.006 * sin((t - 2.0) * 2.2) : 0.0
+        carpeta(&c, 0, abre, brinco + respira) { g in abanico(&g, t - 0.3) }
+        sube(&c, "¿Dónde?", letras.clash(88), 88, .white, 38, 160, frena((t - 0.15) / 0.6))
+    }
+
     // ---- instalando
     func instalando(_ c: inout GraphicsContext, _ t: Double) {
         c.fill(Path(CGRect(x: 0, y: 0, width: ANCHO, height: ALTO)), with: .color(BODA))
@@ -348,7 +494,7 @@ struct VistaInstalador: View {
             sube(&k, n, f, 214, TINTA, 28, 316, entra)
         }
         // la lluvia: una pieza cada 0,19 s; la carpeta se aplasta un poco cada vez que le cae algo
-        let cada = 0.19, dura = 0.62, desde = 1.5
+        let cada = 0.19, dura = 0.62, desde = 0.35
         let ultima: Double = (t - desde - dura) / cada
         let hace: Double = (ultima - floor(ultima)) * cada
         let golpe: Double = ultima < 0 || av.valor >= 97 ? 0 : 0.04 * exp(-9.0 * hace) * cos(22.0 * hace)
@@ -366,7 +512,7 @@ struct VistaInstalador: View {
                     }
                 }
             }
-            abanico(&g, t)
+            abanico(&g, 9)                                   // (lo que ya había caído al elegir la carpeta)
         }
     }
 
@@ -461,20 +607,26 @@ final class Instalador: NSObject, NSApplicationDelegate {
     var tDemo = Date()
     let args = CommandLine.arguments
     var esDemo: Bool { args.contains("--demo") || args.contains("--demo-error") }
+    var previa: String?               // la que ya estaba instalada, más vieja
+    var instalada: String?            // la que se acaba de instalar
+    let nacio = Date()
     lazy var recursos = Bundle.main.resourcePath ?? "."
     lazy var version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "?"
 
     func applicationDidFinishLaunching(_ n: Notification) {
         // ya instalado (igual o más nuevo): solo se abre el programa (y se expulsa el disco, que ya no hace falta)
-        if !esDemo, let app = appInstalada(), numeroVersion(versionDe(app) ?? "0") >= numeroVersion(version) {
+        previa = esDemo ? nil : appInstalada()
+        if let app = previa, numeroVersion(versionDe(app) ?? "0") >= numeroVersion(version) {
             abrir(app)
             expulsarDisco()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { NSApp.terminate(nil) }
             return
         }
+        av.carpeta = carpetaPropuesta()
         let icono = NSImage(contentsOfFile: recursos + "/icono.png") ?? NSApp.applicationIconImage
         let vista = VistaInstalador(av: av, version: version, icono: icono, recibo: NSImage(contentsOfFile: recursos + "/comprobante.jpg"),
-                                    letras: Letras(recursos), cerrar: { NSApp.terminate(nil) })
+                                    letras: Letras(recursos), actualiza: previa != nil, cambiar: { [weak self] in self?.cambiar() },
+                                    instalar: { [weak self] in self?.instalar() }, cerrar: { NSApp.terminate(nil) })
         let w = VentanaSinMarco(contentRect: NSRect(x: 0, y: 0, width: ANCHO, height: ALTO), styleMask: [.borderless],
                                 backing: .buffered, defer: false)
         w.isOpaque = false
@@ -487,7 +639,6 @@ final class Instalador: NSObject, NSApplicationDelegate {
         w.makeKeyAndOrderFront(nil)
         ventana = w
         NSApp.activate(ignoringOtherApps: true)
-        if esDemo { empezarDemo() } else { empezar() }
         antes = Date()
         reloj = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in self?.tic() }
     }
@@ -503,8 +654,54 @@ final class Instalador: NSObject, NSApplicationDelegate {
         DispatchQueue.main.async { self.av.evento(tipo, texto) }
     }
 
+    // ---- dónde
+    // la que viene puesta: donde ya está; si no, Aplicaciones; si no deja escribir ahí, la de este usuario (nunca pide contraseña)
+    func carpetaPropuesta() -> String {
+        if let i = args.firstIndex(of: "--carpeta"), i + 1 < args.count, seDeja(args[i + 1]) { return args[i + 1] }
+        if let p = previa {
+            let c = (p as NSString).deletingLastPathComponent
+            if seDeja(c) { return c }
+        }
+        if seDeja("/Applications") || esDemo { return "/Applications" }
+        let suya = HOME + "/Applications"
+        try? FileManager.default.createDirectory(atPath: suya, withIntermediateDirectories: true)
+        return suya
+    }
+
+    func cambiar() {
+        guard av.estado == "elegir" else { return }
+        let p = NSOpenPanel()
+        p.canChooseDirectories = true
+        p.canChooseFiles = false
+        p.allowsMultipleSelection = false
+        p.canCreateDirectories = true
+        p.prompt = "Elegir"
+        p.message = "¿En qué carpeta se instala Comprobantes?"
+        p.directoryURL = URL(fileURLWithPath: av.carpeta)
+        guard p.runModal() == .OK, let u = p.url else { return }
+        ventana?.makeKeyAndOrderFront(nil)
+        if seDeja(u.path) {
+            av.carpeta = u.path
+            av.problema = ""
+        } else {
+            av.problema = "«" + nombreDe(u.path) + "» no deja guardar. Elige otra."
+        }
+        av.tCarpeta = Date()
+    }
+
+    func instalar() {
+        guard av.estado == "elegir" else { return }
+        guard seDeja(av.carpeta) else {
+            av.problema = "«" + nombreDe(av.carpeta) + "» no deja guardar. Elige otra."
+            av.tCarpeta = Date()
+            return
+        }
+        av.empezar()
+        empezar(av.carpeta)
+    }
+
     // ---- la instalación de verdad (en segundo plano: la ventana sigue animada)
-    func empezar() {
+    func empezar(_ carpeta: String) {
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             let fm = FileManager.default
             Thread.sleep(forTimeInterval: 0.3)
@@ -513,13 +710,6 @@ final class Instalador: NSObject, NSApplicationDelegate {
                 enviar("FALLO", "No encontré el programa en el disco. Vuelve a abrir el .dmg descargado."); return
             }
             ejecutar("/usr/bin/pkill", ["-f", APP + "/Contents/MacOS/"])        // si estaba abierto (actualización)
-            // /Applications si se puede escribir ahí (y cambiar la anterior); si no, ~/Applications: nunca pide contraseña
-            var carpeta = "/Applications"
-            let previa = carpeta + "/" + APP
-            if !fm.isWritableFile(atPath: carpeta) || (fm.fileExists(atPath: previa) && !fm.isWritableFile(atPath: previa)) {
-                carpeta = HOME + "/Applications"
-                try? fm.createDirectory(atPath: carpeta, withIntermediateDirectories: true)
-            }
             let destino = carpeta + "/" + APP
             let nuevo = destino + ".nuevo"
             try? fm.removeItem(atPath: nuevo)
@@ -538,7 +728,7 @@ final class Instalador: NSObject, NSApplicationDelegate {
             copiado = true
             guard st == 0, esApp(nuevo) else {
                 try? fm.removeItem(atPath: nuevo); copiando = ""
-                enviar("FALLO", "No se pudo copiar a Aplicaciones: " + salida.trimmingCharacters(in: .whitespacesAndNewlines))
+                enviar("FALLO", "No se pudo copiar a «" + nombreDe(carpeta) + "»: " + salida.trimmingCharacters(in: .whitespacesAndNewlines))
                 return
             }
             DispatchQueue.main.async { self.av.mbHecho = total }
@@ -554,16 +744,13 @@ final class Instalador: NSObject, NSApplicationDelegate {
             }
             copiando = ""
             ejecutar("/usr/bin/xattr", ["-dr", "com.apple.quarantine", destino])
+            instalada = destino
+            UserDefaults.standard.set(carpeta, forKey: "carpeta")        // (para encontrarla al actualizar)
+            // la versión anterior, si estaba en otra carpeta: a la Papelera (solo el programa)
+            if let p = previa, p != destino { try? fm.trashItem(at: URL(fileURLWithPath: p), resultingItemURL: nil) }
             // 2) el Dock
             enviar("PASO", "2")
-            let (_, dock) = ejecutar("/usr/bin/defaults", ["read", "com.apple.dock", "persistent-apps"])
-            if !dock.contains(APP) {
-                let entrada = "<dict><key>tile-data</key><dict><key>file-data</key><dict><key>_CFURLString</key><string>\(destino)</string>"
-                    + "<key>_CFURLStringType</key><integer>0</integer></dict></dict></dict>"
-                let (sd, _) = ejecutar("/usr/bin/defaults", ["write", "com.apple.dock", "persistent-apps", "-array-add", entrada])
-                ejecutar("/usr/bin/killall", ["Dock"])
-                if sd != 0 { enviar("AVISO", "No se pudo fijar en el Dock: arrástralo tú desde Aplicaciones") }
-            }
+            if !ponerEnDock(destino) { enviar("AVISO", "No se pudo fijar en el Dock: arrástralo tú") }
             Thread.sleep(forTimeInterval: 0.3)
             enviar("FIN", version)
         }
@@ -573,6 +760,9 @@ final class Instalador: NSObject, NSApplicationDelegate {
         let ahora = Date()
         let dt = min(0.1, max(0, ahora.timeIntervalSince(antes)))
         antes = ahora
+        if av.estado == "elegir" && ahora.timeIntervalSince(nacio) > 3 {          // (pruebas: sigue solo)
+            if esDemo { av.empezar(); empezarDemo() } else if args.contains("--instalar") { instalar() }
+        }
         if esDemo { alimentarDemo() }
         av.avanzar(dt)
         if av.estado == "listo" && !terminado && !esDemo {
@@ -589,7 +779,7 @@ final class Instalador: NSObject, NSApplicationDelegate {
     }
 
     func abrirPrograma() {
-        guard let app = appInstalada() else { salir(); return }
+        guard let app = instalada ?? appInstalada() else { salir(); return }
         av.abre = Date()
         NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: app), configuration: NSWorkspace.OpenConfiguration()) { corre, _ in
             DispatchQueue.main.async { self.programa = corre; self.pedido = true }
@@ -633,7 +823,7 @@ final class Instalador: NSObject, NSApplicationDelegate {
         av.mbTotal = 340
         demo = [(0.3, "PASO", "1")]
         if args.contains("--demo-error") {
-            demo.append((2.6, "FALLO", "No se pudo copiar a Aplicaciones: no hay espacio en el disco."))
+            demo.append((2.6, "FALLO", "No se pudo copiar a «Aplicaciones»: no hay espacio en el disco."))
         } else {
             demo += [(3.4, "PASO", "2"), (4.2, "FIN", version)]
         }

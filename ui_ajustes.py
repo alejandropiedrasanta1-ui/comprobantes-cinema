@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QFileDialog, QWidget
 from qfluentwidgets import SmoothScrollArea, Theme, isDarkTheme, setTheme
 
 import estilo
+import globos
 import motor
 import registro
 import reservas
@@ -98,7 +99,7 @@ class _Cuadro(QWidget):
         self.base = 0.0                         # la línea donde se escribe el valor
         self.ancho = 0.0                        # hasta dónde puede llegar
         self._abajo, self._reloj = False, None
-        self.setToolTip(ayuda)
+        globos.ayuda(self, ayuda)
         self.setAccessibleName(titulo)
         if tocable:
             self.setCursor(Qt.PointingHandCursor)
@@ -160,9 +161,14 @@ class _Cuadro(QWidget):
         self.v = x
         self._mover_dibujo()
 
-    def _senalar(self, x):
-        self.v = self._luz = x
-        self.update()
+    def _senalar(self, si, ms):
+        """Se aclara y su dibujo se mueve. Cada cosa con su animación: el gesto usa la del dibujo y, si llegaba mientras se iba el
+        mouse, el cuadro se quedaba aclarado."""
+        def luz(x):
+            self._luz = x
+            self.update()
+        estilo.animar(self, "_ani_v", self.v, si, ms, self._paso_v)
+        estilo.animar(self, "_ani_luz", self._luz, si, ms, luz)
 
     def gesto(self):
         """Su dibujo se mueve un momento (y si está vivo, da una vuelta)."""
@@ -176,11 +182,11 @@ class _Cuadro(QWidget):
             self.dar_vida(True, 1900)
 
     def enterEvent(self, e):
-        estilo.animar(self, "_ani_v", self.v, 1.0, 260, self._senalar)
+        self._senalar(1.0, 260)
         self.dar_vida(True)
 
     def leaveEvent(self, e):
-        estilo.animar(self, "_ani_v", self.v, 0.0, 300, self._senalar)
+        self._senalar(0.0, 300)
         self.dar_vida(False)
 
     def hideEvent(self, e):
@@ -202,12 +208,18 @@ class _Cuadro(QWidget):
     def resizeEvent(self, e):
         super().resizeEvent(e)
         w, h = self.width(), self.height()
-        k = self.k = min(1.45, max(0.56, min(w / 480, h / 330)))
+        k = self.k = self.comun or self.medida(w, h)
         lado = 148 * k
         self.donde = QRectF(w - 30 * k - lado, h - 26 * k - lado, lado, lado)
         self.base, self.ancho = h - 34 * k, w - 60 * k
         if self.acomodar is not None:
             self.acomodar(self, w, h, k)
+
+    comun = 0.0                                 # el tamaño de letras y botones, el mismo en todos los cuadros
+
+    @staticmethod
+    def medida(w, h):
+        return min(1.45, max(0.56, min(w / 480, h / 330)))
 
     def fondo(self):
         """(el azul noche se perdería en el fondo oscuro)"""
@@ -323,7 +335,7 @@ class AjustesInterface(QWidget):
         self.tablero.setStyleSheet("background:transparent")
         self.scroll.setWidget(self.tablero)
         self.b_version = Boton(rutas.VERSION, "suave", 15, sobre_color=False, parent=self)
-        self.b_version.setToolTip(f"{rutas.CARPETA_APP}\n\n{CTRL}N nuevo · {CTRL}Enter generar · {CTRL}V pegar la captura"
+        globos.ayuda(self.b_version, f"{rutas.CARPETA_APP}\n\n{CTRL}N nuevo · {CTRL}Enter generar · {CTRL}V pegar la captura"
                                   f" · {CTRL}F buscar")
         self.b_version.clicked.connect(lambda: abrir(rutas.BASE_DATOS.parent))
         yield
@@ -385,7 +397,7 @@ class AjustesInterface(QWidget):
         # Cinema Reservas
         si = reservas.conectado_rapido()
         self.sw_reservas = Interruptor("Conectar con Cinema Reservas", si)
-        self.sw_reservas.setToolTip("Cada comprobante pasa solo a Cinema Reservas, y cada reserva nueva aparece en la Agenda")
+        globos.ayuda(self.sw_reservas, "Cada comprobante pasa solo a Cinema Reservas, y cada reserva nueva aparece en la Agenda")
         self.sw_reservas.toggled.connect(self.cambiar_reservas)
         self.b_abrir_reservas = self._boton("Abrir Cinema Reservas", "ojo", self._abrir_reservas)
         self.b_resync = self._boton("Pasar todo otra vez", "pasar", self.resincronizar_reservas)
@@ -434,7 +446,7 @@ class AjustesInterface(QWidget):
         for b in reversed([b for b in c.controles if not b.isHidden()]):
             b.escalar(max(14, round(25 * k)))
             x -= b.width()
-            b.move(round(x), round(24 * k))
+            b.move(round(x), round(46 * k - b.height() / 2))             # a la altura del nombre
             x -= 8 * k
 
     @staticmethod
@@ -447,13 +459,13 @@ class AjustesInterface(QWidget):
             s.move(round(30 * k), round(h - s.height() - 30 * k))        # el nombre es largo: el interruptor, abajo
             c.donde.moveRight(w - 22 * k)
         else:
-            s.move(round(w - 28 * k - s.width()), round(24 * k))
+            s.move(round(w - 28 * k - s.width()), round(46 * k - s.height() / 2))
 
     @staticmethod
     def _con_reservas(c, w, h, k):
         s, *botones = c.controles
         s.escalar(k)
-        s.move(round(w - 28 * k - s.width()), round(24 * k))
+        s.move(round(w - 28 * k - s.width()), round(46 * k - s.height() / 2))
         c.donde = QRectF(w - 214 * k, h - 196 * k, 184 * k, 184 * k)
         c.ancho = c.donde.left() - 44 * k
         x = 30 * k
@@ -478,9 +490,9 @@ class AjustesInterface(QWidget):
         c.update()
 
     def _con_calidad(self, c, w, h, k):
-        self.calidad.setGeometry(round(26 * k), round(h - 74 * k), round(w - 52 * k), round(46 * k))
+        self.calidad.setGeometry(round(30 * k), round(h - 74 * k), round(w - 60 * k), round(46 * k))
         self.tamano.escalar(max(11, round(19 * k)))
-        self.tamano.move(round(28 * k), round(h - 82 * k - self.tamano.height() - 14 * k))
+        self.tamano.move(round(30 * k), round(h - 82 * k - self.tamano.height() - 14 * k))
         lado = min(168 * k, h - 100 * k)
         c.donde = QRectF(w - 28 * k - lado, 16 * k, lado, lado)
 
@@ -499,7 +511,7 @@ class AjustesInterface(QWidget):
         self.titulo.setGeometry(m, arriba, round(w * 0.6), self.titulo.height())
         self.b_version.escalar(max(12, round(20 * k)))
         self.b_version.move(w - m - self.b_version.width(), round(arriba + self.titulo.height() * 0.5 - self.b_version.height() / 2 + 6 * k))
-        y = arriba + self.titulo.height() + round(22 * k)
+        y = estilo.cuadrar(self, arriba + self.titulo.height() + 22 * k)
         self.scroll.setGeometry(0, y, w, h - y)
         ancho, alto, sep = w - 2 * m, h - y - round(40 * k), max(10, round(20 * k))
         filas = [[(self.c_reserva, 1.0), (self.c_carpeta, 1.2), (self.c_calidad, 1.2), (self.c_abrir, 1.0)],
@@ -507,10 +519,13 @@ class AjustesInterface(QWidget):
         if w < 1100:
             filas = [f[i:i + 2] for f in filas for i in (0, 2)]
         alto_fila = max((alto - sep * (len(filas) - 1)) / len(filas), 205 if w < 1100 else 220)
+        comun = _Cuadro.medida((ancho - sep * (len(filas[0]) - 1)) / len(filas[0]), alto_fila)
         for i, fila in enumerate(filas):
             x, libre, suma = m, ancho - sep * (len(fila) - 1), sum(f for _, f in fila)
             for c, f in fila:
-                c.setGeometry(round(x), round(i * (alto_fila + sep)), round(libre * f / suma), round(alto_fila))
+                c.comun = comun
+                x0, x1, y0, y1 = (estilo.cuadrar(self, z) for z in (x, x + libre * f / suma, i * (alto_fila + sep), i * (alto_fila + sep) + alto_fila))
+                c.setGeometry(x0, y0, x1 - x0, y1 - y0)
                 x += libre * f / suma + sep
         self.cuadros = [c for fila in filas for c, _ in fila]
         self.tablero.resize(w, round(len(filas) * alto_fila + (len(filas) - 1) * sep + 40 * k))
@@ -540,7 +555,7 @@ class AjustesInterface(QWidget):
 
     def paintEvent(self, e):
         p = QPainter(self)
-        p.fillRect(e.rect(), estilo.c("fondo"))
+        estilo.llenar(p, e.rect(), estilo.c("fondo"))
         p.end()
 
     def resizeEvent(self, e):
@@ -608,7 +623,7 @@ class AjustesInterface(QWidget):
 
     def _decir_reservas(self, valor, nota="", ayuda=""):
         self.c_reservas.poner(valor=valor, nota=nota)
-        self.c_reservas.setToolTip(ayuda)
+        globos.ayuda(self.c_reservas, ayuda)
 
     def cambiar_reservas(self, si):
         try:
@@ -667,7 +682,7 @@ class AjustesInterface(QWidget):
 
     def _poner_carpeta(self):
         self.c_carpeta.poner(valor=_corto(self.cfg["carpeta_salida"]))
-        self.c_carpeta.setToolTip(self.cfg["carpeta_salida"])
+        globos.ayuda(self.c_carpeta, self.cfg["carpeta_salida"])
 
     def guardar_reserva(self):
         if not self.reserva.value():                  # se dejó vacía: la que había
@@ -683,7 +698,7 @@ class AjustesInterface(QWidget):
         """La foto del cuadro: con más calidad, cuadritos más chicos."""
         self.c_calidad.datos["n"] = 4 + (n - 60) / (motor.CALIDAD_MAX - 60) * 24
         self.c_calidad.poner(valor="")
-        self.calidad.setToolTip(str(n))
+        globos.ayuda(self.calidad, str(n))
         self.c_calidad.titulo = f"Calidad {n}"
         self.c_calidad.update()
 
@@ -702,7 +717,7 @@ class AjustesInterface(QWidget):
         junto = bool(c) and _mismo_disco(c, rutas.BASE_DATOS)
         self.c_copias.poner(valor=_corto(c) if c else "Apagadas", nota="Mismo disco" if junto else "", sello=junto)
         self.c_copias.mover("on", 1.0 if c else 0.0)
-        self.c_copias.setToolTip((f"{c}\n\n" if c else "") + (
+        globos.ayuda(self.c_copias, (f"{c}\n\n" if c else "") + (
             "Están en el mismo disco que el programa. En otro, quedas a salvo si este falla" if junto else
             "Cada comprobante y tus clientes se copian solos" if c else "Elige dónde guardar una copia de todo"))
         if c and self.b_respaldo_quitar.isHidden():

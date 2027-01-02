@@ -43,9 +43,9 @@ MAC
 ---
 Solo para Mac con Apple Silicon (chip M1, M2, M3, M4…); no hay versión para Mac Intel:
   - Instalar Comprobantes Cinema (Mac Apple Silicon) X.dmg
-Instalar:  abre el .dmg y haz doble clic en «Instalar Comprobantes». Se abre una ventana con los
-           pasos y la barra de progreso: lo copia a Aplicaciones, lo fija en el Dock, abre
-           Comprobantes, se cierra y expulsa el disco.
+Instalar:  abre el .dmg y haz doble clic en «Instalar Comprobantes». Pregunta dónde (viene puesta
+           Aplicaciones; «Cambiar» para otra carpeta), lo copia ahí, lo fija en el Dock, abre
+           Comprobantes, se cierra y expulsa el disco. Al actualizar, va a la misma carpeta.
            Si macOS no lo deja abrir la primera vez (no está firmado por Apple):
            Ajustes del Sistema > Privacidad y seguridad > «Abrir igualmente».
 Primera vez en la Mac:

@@ -41,8 +41,8 @@ import reservas
 import respaldo
 import rutas
 from paneles import cerrar_paneles
-from piezas import Aviso, Menu, Telon
-from vuelo import Hoja, Mas
+from piezas import Aviso, BotonVentana, Menu, Telon
+from vuelo import Hoja, Mas, Renglones
 from ui_agenda import AgendaInterface, actores
 from ui_ajustes import AjustesInterface, aplicar_tema
 from ui_cliente import ClienteInterface
@@ -79,6 +79,13 @@ class Ventana(MSFluentWindow):
         self.stackedWidget.setAnimationEnabled(False)       # el movimiento lo pone la cortina (piezas.Telon)
         self.titleBar.iconLabel.hide()
         self.titleBar.titleLabel.hide()
+        if not ES_MAC:                       # los botones de la ventana, con el trazo del programa (los de antes quedan detrás: hacen lo suyo)
+            for suyo, cual, nombre in (("minBtn", "min", "Minimizar"), ("maxBtn", "max", "Agrandar"), ("closeBtn", "x", "Cerrar")):
+                viejo, nuevo = getattr(self.titleBar, suyo), BotonVentana(cual, nombre, self.titleBar)
+                nuevo.clicked.connect(viejo.clicked)
+                self.titleBar.buttonLayout.replaceWidget(viejo, nuevo)
+                viejo.hide()
+                setattr(self.titleBar, suyo, nuevo)
         self.menu = Menu(self.titleBar)
         self.menu.move(MARGEN_MAC if ES_MAC else 18, 0)
         self.menu.elegido.connect(self._ir_a)
@@ -209,16 +216,20 @@ class Ventana(MSFluentWindow):
         self._poner_menu(n)
         vuelan = self._hoja(n)
 
+        boda = de is self.agenda and n.estado == "frase" and n.d_evento.nombre == "boda" and estilo.ANIMAR
+
         def abrir():
             self.switchTo(self.nuevo)
-            self.nuevo.al_abrir()
+            self.nuevo.al_abrir(n.d_evento if boda else None)
         if de is not self.agenda:
             return self.telon.circulo(fondo, n.color, QPointF(self.rect().center()), abrir, vuelan)
         r = col.lugar().translated(QPointF(col.pos()) + o)
         d = n.d_evento
-        hasta = QPointF(n.frase.pos()) + QPointF(d.pos()) + QPointF(d.width() / 2, d.height() / 2) if n.estado == "frase" else n.r_texto.topLeft()
+        hasta = QPointF(n.frase.pos()) + QPointF(d.pos()) + d.cuadro().center() if n.estado == "frase" else n.r_texto.topLeft()
+        if boda:
+            vuelan = [Renglones([(x.translated(o), f, [(pm, y + o) for pm, y in ds]) for x, f, ds in n.frase.faltan()]), *vuelan]
         self.telon.abrir(fondo, n.color, r, 30 * col.k, lambda p: col.contenido(p, r, mas=False),
-                         [*vuelan, Mas(*col.mas(r), hasta + o)], abrir, estilo.MANGO)
+                         [*vuelan, Mas(*col.mas(r), hasta + o, d.cuadro().width() if boda else None)], abrir, estilo.MANGO)
 
     @staticmethod
     def _hoja(pagina, guardar=None, desde=0.12):
@@ -470,7 +481,7 @@ def configurar_letra():
         # Poppins (va dentro del programa) y Segoe UI de respaldo. Fluent-Widgets pide además «Microsoft YaHei» y «PingFang SC» (letras chinas) como
         # reemplazo, y con eso Qt revisa TODAS las fuentes instaladas al medir la primera letra: ~0,4 s de
         # arranque. Sin ellas esa revisión solo ocurre si aparece un signo que Segoe UI no trae (un emoji, ✓, ✕);
-        # por eso los textos de la interfaz no usan esos signos (ver estilo.Palomita): → ← … · × ● ▲ ▼ sí los trae.
+        # por eso los textos de la interfaz no usan esos signos (van dibujados): → ← … · × ● ▲ ▼ sí los trae.
         setFontFamilies(LETRAS_WINDOWS)
 
 

@@ -7,6 +7,7 @@ from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPen
 from PySide6.QtWidgets import QAbstractButton, QWidget
 
 import estilo
+import globos
 from vida import gesto
 
 
@@ -202,7 +203,7 @@ class Opciones(QWidget):
         return max(0, min(len(self.opciones) - 1, int((x - 4) / max(1, (self.width() - 8) / len(self.opciones)))))
 
     def mouseMoveEvent(self, e):
-        self.setToolTip(self.opciones[self._cual(e.position().x())][2])
+        globos.ayuda(self, self.opciones[self._cual(e.position().x())][2])
 
     def mouseReleaseEvent(self, e):
         if e.button() == Qt.LeftButton and self.rect().contains(e.position().toPoint()):
@@ -278,7 +279,7 @@ class Trio(QWidget):
         if i == self._encima:
             return
         self._encima = i
-        self.setToolTip(self.opciones[i][2] if i >= 0 else "")
+        globos.ayuda(self, self.opciones[i][2] if i >= 0 else "")
         de = list(self._v)
 
         def paso(t):

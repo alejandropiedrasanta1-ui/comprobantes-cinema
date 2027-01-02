@@ -252,17 +252,6 @@ def clientes(busqueda=""):
     return _ordenar(buscar([_fila_a_cliente(f) for f in filas], busqueda))
 
 
-def tablero():
-    """Lo que muestra la pantalla Clientes en una sola vuelta: todos los clientes (como clientes()), cuántos
-    pagos hay y los pagos por mes ({"AAAA-MM": n}, solo de clientes que existen) para su mini gráfico."""
-    con = _lector()
-    filas = con.execute(_CONSULTA + " GROUP BY c.id ORDER BY c.fecha_evento").fetchall()
-    n_pagos = con.execute("SELECT COUNT(*) FROM pagos").fetchall()[0][0]
-    por_mes = dict(con.execute("SELECT substr(p.fecha, 1, 7), COUNT(*) FROM pagos p JOIN clientes c"
-                               " ON c.id = p.cliente_id GROUP BY 1").fetchall())
-    return _ordenar([_fila_a_cliente(f) for f in filas]), n_pagos, por_mes
-
-
 def cliente(cliente_id):
     f = _lector().execute(_CONSULTA + " WHERE c.id = ? GROUP BY c.id", (cliente_id,)).fetchall()
     return _fila_a_cliente(f[0]) if f else None
@@ -271,14 +260,3 @@ def cliente(cliente_id):
 def pagos(cliente_id):
     return _lector().execute("SELECT id, fecha, monto, concepto, comprobante FROM pagos WHERE cliente_id = ?"
                              " ORDER BY fecha, id", (cliente_id,)).fetchall()
-
-
-def resumen():
-    lista = clientes()
-    hoy = date.today()
-    n_pagos = _lector().execute("SELECT COUNT(*) FROM pagos").fetchall()[0][0]
-    return {
-        "por_cobrar": sum(c.saldo for c in lista),
-        "eventos_mes": sum(1 for c in lista if (c.fecha_evento.year, c.fecha_evento.month) == (hoy.year, hoy.month)),
-        "comprobantes": n_pagos,
-    }

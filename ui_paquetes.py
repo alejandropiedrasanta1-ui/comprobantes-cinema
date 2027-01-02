@@ -9,9 +9,10 @@ import math
 
 from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QRectF, QSizeF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import QToolTip, QWidget
+from PySide6.QtWidgets import QWidget
 
 import estilo
+import globos
 import motor
 import rutas
 from dibujos import dibujar
@@ -95,7 +96,7 @@ class _Columna:
         self.x, self.w, self.h = Resorte(z=0.86), Resorte(z=0.86), Resorte(k=190, z=0.66)
         self.alza, self.abre = Resorte(0.0, 260, 0.6), Resorte(0.0, 230, 0.95)
         self.num, self.letra = Resorte(0.0, 90, 1.0), Resorte(60.0, 210, 0.95)     # el precio que se ve y su tamaño
-        self.v = Resorte(0.0, 300, 0.9)
+        self.v, self.px = Resorte(0.0, 300, 0.9), 14.0        # px: la letra de los servicios, la misma en toda la columna
         self.espera, self.luz = 0.0, 1.0            # segundos para levantarse · la luz que la recorre al guardar
         self.bloques, self.mas, self.van = [], _Bloque(), []        # van: los quitados que se están encogiendo
 
@@ -122,8 +123,9 @@ class _Fantasma:
 
 
 class _Precio(HuecoMonto):
-    """El campo que aparece sobre el precio al tocarlo."""
+    """El campo que aparece sobre el precio al tocarlo: con su misma letra y sin taparle el nombre al paquete."""
     termino = Signal()
+    peso, flaca = 600, 0.07
 
     def __init__(self, parent):
         super().__init__(parent=parent)
@@ -147,7 +149,7 @@ class _Precio(HuecoMonto):
 
 class _Tablero(QWidget):
     """Las columnas y, debajo, los extras."""
-    BORDE, AIRE, CABEZA = 26, 8, 150        # del borde a los bloques · entre bloques · nombre y precio
+    BORDE, AIRE, CABEZA = 26, 8, 154        # del borde a los bloques · entre bloques · nombre y precio
 
     def __init__(self, pagina):
         super().__init__(pagina)
@@ -263,7 +265,8 @@ class _Tablero(QWidget):
         if not cols and abierta:                     # ventana chica: ni con renglones finos; van solo los dibujos
             return self._reparto(w, n, False, h)
         cols = cols or max(1, int((util + g) // (alto + g)))
-        return cols, (util - g * (cols - 1)) / cols if abierta else alto, alto
+        lleno = (util - g * (cols - 1)) / cols       # de orilla a orilla: el último termina donde termina la columna
+        return cols, lleno if abierta else min(lleno, alto * 1.3), alto
 
     def _metas(self):
         """A dónde va cada cosa, según lo que está abierto y los precios."""
@@ -286,7 +289,11 @@ class _Tablero(QWidget):
             for i, b in enumerate([*c.bloques, c.mas]):
                 b.x.meta = self.BORDE * k + (i % cols) * (bw + g)
                 b.y.meta = self.BORDE * k + (i // cols) * (bh + g)
-                b.w.meta, b.h.meta = (bh if b is c.mas else bw), bh
+                b.w.meta, b.h.meta = (bh if b is c.mas and bw > bh * 1.5 else bw), bh
+            if bw > bh * 1.5:                            # con nombres: del tamaño en que cabe el más largo
+                c.px, libre = _lim(bh * 0.33, 10.5, 21.0), bw - bh * 0.98 - 14 * k
+                largo = max((QFontMetricsF(estilo.chica(40)).horizontalAdvance(b.titulo) / 40 for b in c.bloques), default=0)
+                c.px = math.floor(max(10.5, min(c.px, libre / largo if largo else c.px)))
             filas = math.ceil((len(c.bloques) + 1) / cols)
             pide = self.CABEZA * k + self.BORDE * k + filas * (bh + g) + 6 * k
             c.x.meta, c.w.meta, c.abre.meta = x, w, float(abierta)
@@ -361,8 +368,9 @@ class _Tablero(QWidget):
                 x.espera = max(0.0, x.espera - dt)
                 vivo = True
                 continue
-            if x.corre.paso(dt) | x.v.paso(dt):
-                vivo = abajo = True
+            antes = x.corre.x, x.v.x
+            vivo |= x.corre.paso(dt) | x.v.paso(dt)
+            abajo |= antes != (x.corre.x, x.v.x)               # (también el último pasito, cuando ya llega)
         f = self.fantasma
         if f is not None:
             f.x.paso(dt)
@@ -404,13 +412,15 @@ class _Tablero(QWidget):
         for i, c in enumerate(self.columnas):
             c.espera = 0.0 if self.paradas else 0.02 + i * 0.08
             for j, b in enumerate((*c.bloques, c.mas)):
-                b.entra.ya(0.0)
-                b.entra.meta, b.cae, b.espera = 1.0, True, (0.0 if self.paradas else 0.26) + i * 0.05 + j * 0.04
+                b.entra.ya(0.35 if self.paradas else 0.0)
+                b.entra.meta, b.cae, b.espera = 1.0, True, (0.0 if self.paradas else 0.26) + i * 0.045 + j * 0.032
                 b.x.ya()
-                b.y.x, b.y.v = c.h.meta - self.CABEZA * self.k * 0.8, 0.0
+                # (nacen justo debajo del precio: más arriba le pasaban por encima)
+                b.y.x, b.y.v = max(b.y.meta + 14 * self.k, c.h.meta - self.CABEZA * self.k - b.h.meta), 0.0
         for j, x in enumerate(self.extras if not self.paradas else ()):
             x.corre.ya(1.0)
             x.corre.meta, x.espera = 0.0, 0.3 + j * 0.05
+        self.update()
         self.motor.despertar()
 
     def ola(self):
@@ -427,6 +437,7 @@ class _Tablero(QWidget):
     def _brinca(self, b, v=560):
         if not b.cae and not b.espera and estilo.ANIMAR:
             b.cae, b.y.v = True, v * self.k
+            self.update()                          # (se aplasta antes de saltar: ese cuadro también)
             self.motor.despertar()
 
     # ---------- con vida ----------
@@ -502,7 +513,7 @@ class _Tablero(QWidget):
             return ""
         que, x = z[0], z[1]
         if que == "extra":
-            return "\n".join(f"{t}: {q(p)}" for t, p in x.extra["opciones"]) + f"\n\nArrástralo a un paquete, o tócalo: va a {self.col(self.abierta).nombre}"
+            return f"{x.titulo}\n" + "\n".join(f"{t}: {q(p)}" for t, p in x.extra["opciones"]) + f"\n\nArrástralo a un paquete, o tócalo: va a {self.col(self.abierta).nombre}"
         if que == "bloque":
             b = z[2]
             return f"{b.titulo}\n{b.detalle}" if b.detalle else b.titulo
@@ -529,7 +540,7 @@ class _Tablero(QWidget):
             c.v.meta = float(z is not None and z[1] is c)
         self.setCursor({None: Qt.ArrowCursor, "extra": Qt.OpenHandCursor, "bloque": Qt.PointingHandCursor, "orilla": Qt.SizeVerCursor,
                         "precio": Qt.IBeamCursor}.get(z[0] if z else None, Qt.PointingHandCursor))
-        self.setToolTip(self._ayuda(z))
+        globos.ayuda(self, self._ayuda(z))
         self.motor.despertar()
 
     def mouseMoveEvent(self, e):
@@ -572,7 +583,7 @@ class _Tablero(QWidget):
             b.armado = False
             self.fantasma = _Fantasma(zona, b.icono, self.rect_bloque(c, b), c)
         self.setCursor(Qt.ClosedHandCursor)
-        QToolTip.hideText()
+        globos.callar(self)
         self.motor.despertar()
 
     def mousePressEvent(self, e):
@@ -718,7 +729,7 @@ class _Tablero(QWidget):
             self.abrir(self.columnas[_lim(i + (1 if k == Qt.Key_Right else -1), 0, len(self.columnas) - 1)].clave)
         elif k in (Qt.Key_Up, Qt.Key_Down) and c.bloques:
             self.sel = _lim(self.sel + (1 if k == Qt.Key_Up else -1), 0, len(c.bloques) - 1)
-            self.setToolTip("")
+            globos.ayuda(self, "")
             self._brinca(c.bloques[self.sel], 300)
             self.update()
         elif k in (Qt.Key_Delete, Qt.Key_Backspace) and 0 <= self.sel < len(c.bloques):
@@ -779,7 +790,7 @@ class _Tablero(QWidget):
         p = QPainter(self)
         p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing | QPainter.SmoothPixmapTransform)
         self.dpr = self.devicePixelRatioF()
-        p.fillRect(e.rect(), estilo.c("fondo"))
+        estilo.llenar(p, e.rect(), estilo.c("fondo"))
         if e.rect().top() <= self.piso:
             for c in self.columnas:
                 if self.rect_columna(c).adjusted(-20 * self.k, -90 * self.k, 20 * self.k, 4).intersects(QRectF(e.rect())):
@@ -833,7 +844,7 @@ class _Tablero(QWidget):
             if c.num.x > 20:
                 p.setPen(Qt.NoPen)
                 p.setBrush(estilo.alfa(tinta, 235 if si else 90))
-                y, g = r.top() + 128 * k + c.letra.x * 0.13, max(1.5, c.letra.x * 0.05)
+                y, g = r.top() + 128 * k + c.letra.x * 0.197, max(1.5, c.letra.x * 0.045)
                 p.drawRoundedRect(QRectF(x, y, self._rect_precio(c).width(), g), g / 2, g / 2)
         # los servicios
         for b in (*c.van, *c.bloques, c.mas):
@@ -892,7 +903,7 @@ class _Tablero(QWidget):
                 d.translate(-r.topLeft())
                 self._pintar_bloque(d, c, b, color, tinta, mango)
                 self._dibujando = False
-            clave = ("b", b.titulo, b.icono, tinta.rgba(), c.abre.x)
+            clave = ("b", b.titulo, b.icono, tinta.rgba(), c.abre.x, c.px)
             pm = self._guardado(clave, r.width(), r.height(), pintar)
             s = _lim(b.entra.x, 0.02, 1.3)
             if abs(s - 1) < 0.012 and choca < 0.012:            # (menos de un píxel: no se nota)
@@ -926,7 +937,8 @@ class _Tablero(QWidget):
         p.setBrush(fondo)
         p.drawRoundedRect(r, radio, radio)
         lado = r.height() * 0.54
-        ci = QPointF(r.left() + r.height() / 2, r.center().y())
+        sobra = max(0.0, r.width() - r.height())      # al centro si es solo el dibujo; a la izquierda cuando lleva su nombre
+        ci = QPointF(r.left() + r.height() / 2 + max(0.0, min(sobra / 2, r.height() * 0.3 - sobra / 2)), r.center().y())
         q_ = QRectF(ci.x() - lado / 2, ci.y() - lado / 2, lado, lado)
         if b.armado:
             dibujar(p, "x", q_.adjusted(lado * 0.1, lado * 0.1, -lado * 0.1, -lado * 0.1), linea)
@@ -944,8 +956,9 @@ class _Tablero(QWidget):
             if abre > 0.35 and r.width() > r.height() * 1.5:
                 p.setClipRect(r.adjusted(0, 0, -6 * k, 0), Qt.IntersectClip)
                 ve = _lim((abre - 0.35) / 0.6) if c.abre.meta else _lim((abre - 0.72) / 0.28)      # (al cerrarse se van antes de cruzarse)
-                p.setOpacity(p.opacity() * ve * _lim(b.entra.x))
-                f = estilo.chica(_lim(b.h.meta * 0.33, 10.5, 21.0), 500)
+                # (el que se guarda dibujado va entero: si se guardaba a medio entrar, el nombre quedaba casi borrado)
+                p.setOpacity(p.opacity() * ve * (1.0 if getattr(self, "_dibujando", False) else _lim(b.entra.x)))
+                f = estilo.chica(c.px, 500)
                 m = QFontMetricsF(f)
                 # (se mide con el ancho al que va, para que el nombre no se corte distinto mientras crece; al cerrarse se va borrando)
                 self._texto(p, QPointF(r.left() + r.height() * 0.98, r.center().y() + (m.ascent() - m.descent()) / 2),
@@ -1091,7 +1104,7 @@ class PaquetesInterface(QWidget):
 
     def paintEvent(self, e):
         p = QPainter(self)
-        p.fillRect(self.rect(), estilo.c("fondo"))
+        estilo.llenar(p, self.rect(), estilo.c("fondo"))
         p.end()
 
     def preparar(self, con_bloques=False):
@@ -1146,6 +1159,11 @@ class PaquetesInterface(QWidget):
         for item in self._catalogo(clave):
             titulo, detalle = servicio_legible(item[0], item[1])
             items.append(dict(titulo=titulo, icono=item[2], nota=detalle, corta=detalle.lower(), dato=item))
+        for i in items:                             # los que se llaman igual dicen solo en qué se distinguen («2h»)
+            iguales = [o["nota"].lower().split() for o in items if o["titulo"] == i["titulo"]]
+            comun = next((n for n in range(min(map(len, iguales)), 0, -1) if len({tuple(o[:n]) for o in iguales}) == 1), 0)
+            if len(iguales) > 1 and comun:
+                i["corta"] = " ".join(i["nota"].lower().split()[comun:])
 
         def escrito(titulo, detalle, icono):
             self.agregar(clave, [titulo, f"({detalle})" if detalle and not detalle.startswith("(") else detalle, icono])

@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QVBoxLayout, QWidget
 from qfluentwidgets import SmoothScrollArea
 
 import estilo
+import globos
 import motor
 
 PROPORCION = 3508 / 2480       # A4 vertical
@@ -419,7 +420,7 @@ class Vista(QWidget):
         for w in (self.lienzo, self.area.viewport()):
             w.installEventFilter(self)
         v.addWidget(self.area)
-        self.setToolTip("")
+        globos.ayuda(self, "")
 
         # El primer cambio después de una pausa se ve en seguida (el temporizador en 0 junta los que llegan a la
         # vez). Mientras se escribe, la vista se pide ESPERA_VISTA_MS después de la última tecla, y el tope evita

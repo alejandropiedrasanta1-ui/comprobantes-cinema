@@ -5,7 +5,7 @@ Cada actor se crea con dónde está al principio y al final, y se pinta con pint
 import math
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QPainter, QPainterPath
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QWidget
 
 import estilo
@@ -117,16 +117,17 @@ class Barra:
 
 
 class Figura:
-    """Un dibujo: de y a son (rectángulo, color)."""
+    """Un dibujo: de y a son (rectángulo, color). arco: cuánto se levanta a medio camino (para no cruzarse con el nombre)."""
 
-    def __init__(self, nombre, de, a):
-        self.nombre, self.de, self.a = nombre, de, a
+    def __init__(self, nombre, de, a, arco=0.0):
+        self.nombre, self.de, self.a, self.arco = nombre, de, a, arco
 
     def sitio(self, u):
         return entre_rect(self.de[0], self.a[0], u).topLeft()
 
     def pintar(self, p, u):
-        dibujar(p, self.nombre, entre_rect(self.de[0], self.a[0], u), estilo.mezclar(self.de[1], self.a[1], u))
+        r = entre_rect(self.de[0], self.a[0], u)
+        dibujar(p, self.nombre, r.translated(0, -self.arco * r.height() * math.sin(math.pi * u)), estilo.mezclar(self.de[1], self.a[1], u))
 
 
 class Marca:
@@ -139,12 +140,39 @@ class Marca:
         marca(p, self.nombre, entre_rect(self.de[0], self.a[0], u), entre(self.de[1], self.a[1], u))
 
 
+class Renglones:
+    """Los renglones que faltan (su dibujo apagado y su barra) llegan uno tras otro mientras la página se abre, para que nunca
+    se vea vacía. filas: [(barra, fuerza, [(su dibujo, dónde)])], como van a quedar (frase.Frase.faltan)."""
+    con_tiempo = True
+
+    def __init__(self, filas):
+        self.filas = filas
+
+    def pintar(self, p, u, tiempo):
+        p.save()
+        p.setPen(Qt.NoPen)
+        for n, (barra, fuerza, dibujos) in enumerate(self.filas):
+            t = (tiempo - 0.4 - 0.045 * n) / 0.36
+            if t <= 0:
+                break
+            t = 1 - (1 - min(1.0, t)) ** 4
+            p.setOpacity(t)
+            p.setBrush(QColor(255, 255, 255, fuerza))
+            r = barra.translated(-46 * (1 - t), 0)
+            r.setWidth(max(r.height(), r.width() * t))
+            p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
+            for pm, donde in dibujos:
+                estilo.calcar(p, donde.x() - 46 * (1 - t), donde.y(), pm)
+        p.restore()
+
+
 class Hoja:
     """El comprobante. Al abrir una página llega de abajo, un poco girado, y se endereza al caer en su lugar; al cerrarla recién
     hecho (guardar: el sitio de su día donde se mete), se encoge hasta él."""
 
     def __init__(self, pm, lugar, guardar=None, desde=0.12):
         """desde: cuándo empieza a verse (si algo más vuela, después de que pase)."""
+        self.con_tiempo = True
         self.pm, self.lugar, self.guardar, self.desde = pm, QRectF(lugar), guardar, desde
 
     def pintar(self, p, u, tiempo):
@@ -175,12 +203,31 @@ class Hoja:
 
 
 class Mas:
-    """El «+» de la columna mango: gira y se hace chiquito hasta donde va a nacer el dibujo del evento."""
+    """El «+» de la columna mango viaja girando hasta el primer renglón y se vuelve el dibujo del evento: sus dos rayas se abren
+    en los dos anillos. (Con otro evento, o si la página no empieza en la frase, se hace chiquito.)"""
+    con_tiempo = True
+    LLEGA = 0.4                  # por dónde va el dibujo cuando la página lo recibe: los anillos puestos, falta la piedra
 
-    def __init__(self, centro, lado, hasta):
-        self.centro, self.lado, self.hasta = QPointF(centro), lado, QPointF(hasta)
+    def __init__(self, centro, lado, hasta, anillos=None):
+        """anillos: el lado del dibujo de boda en la página."""
+        self.centro, self.lado, self.hasta, self.anillos = QPointF(centro), lado, QPointF(hasta), anillos
+
+    def _abrirse(self, p, u, tiempo):
+        k, m = self.anillos / 100, max(0.0, min(1.0, (tiempo - 0.3) / 0.62))
+        m = m * m * (3 - 2 * m)
+        g, largo = entre(self.lado * 14 / 96, 9 * k, m), (self.lado - self.lado * 14 / 96) / 2
+        p.save()
+        p.translate(entre(self.centro.x(), self.hasta.x(), u), entre(self.centro.y(), self.hasta.y(), u) - self.lado * 0.5 * math.sin(math.pi * u))
+        p.rotate(360 * (1 - (1 - tiempo) ** 2.2))
+        p.setPen(QPen(estilo.mezclar(estilo.TINTA, "white", min(1.0, tiempo * 3)), g, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(Qt.NoBrush)
+        for lado, rx, ry in ((-16, largo, 0.01), (16, 0.01, largo)):
+            p.drawEllipse(QPointF(lado * k * m, 10 * k * m), entre(rx, 23 * k, m), entre(ry, 23 * k, m))
+        p.restore()
 
     def pintar(self, p, u, tiempo):
+        if self.anillos:
+            return self._abrirse(p, u, tiempo)
         lado = self.lado * (1 - tiempo) ** 1.25
         g = max(2.0, lado * 14 / 96)
         p.save()

@@ -74,54 +74,12 @@ jobs:
         run: |
           "empaquetar/dist-mac/Comprobantes Cinema.app/Contents/MacOS/Comprobantes Cinema" --prueba-vivo "$PWD/capturas/vivo"
 
+      # Doble clic, elegir otra carpeta, «Instalar»… con el puntero de verdad y grabado en video (capturas/instalador.mov)
       - name: Probar el instalador como lo haría el usuario
-        timeout-minutes: 8
+        timeout-minutes: 12
         run: |
-          set -x
-          mkdir -p capturas
-          DMG=$(ls salida/*.dmg | head -1)
-          # 1) doble clic en el .dmg: ventana «Doble clic para instalar»
-          open "$DMG"
-          MNT=""
-          for i in $(seq 1 90); do MNT=$(ls -d /Volumes/Comprobantes* 2>/dev/null | head -1); [ -n "$MNT" ] && break; sleep 1; done
-          echo "montado en: $MNT"
-          ls -la "$MNT"
-          test -x "$MNT/.Comprobantes Cinema.app/Contents/MacOS/Comprobantes Cinema" && echo "OK: el programa va oculto junto al instalador"
-          du -sh "$MNT/Instalar Comprobantes.app"   # el instalador debe pesar poco (la ventana aparece al instante)
-          sleep 6
-          screencapture -x capturas/5_ventana_del_dmg.png || true
-          INST="$MNT/Instalar Comprobantes.app/Contents/MacOS/instalar"
-          # 2) la ventana del instalador en modo demostración (diseño, sin instalar nada)
-          "$INST" --demo & DEMO=$!
-          sleep 2.4; screencapture -x capturas/6a_instalador_pasos.png || true
-          sleep 3.6; screencapture -x capturas/6b_instalador_listo.png || true
-          sleep 2.2; screencapture -x capturas/6b2_instalador_abriendo.png || true
-          kill $DEMO || true
-          "$INST" --demo-error & DEMO=$!
-          sleep 5.5; screencapture -x capturas/6c_instalador_error.png || true
-          kill $DEMO || true
-          sleep 1
-          # 3) la instalación de verdad: doble clic en «Instalar Comprobantes»
-          ( sleep 1.5; screencapture -x capturas/6d_instalando.png ) &
-          open -W "$MNT/Instalar Comprobantes.app"
-          sleep 6
-          test -d "/Applications/Comprobantes Cinema.app" && echo "OK: instalado en Aplicaciones"
-          defaults read com.apple.dock persistent-apps | grep -i "comprobantes" && echo "OK: está en el Dock"
-          pgrep -f "Comprobantes Cinema.app/Contents/MacOS" && echo "OK: el programa se abrió"
-          screencapture -x capturas/7_instalado_y_abierto.png || true
-          sleep 3
-          if [ -d "$MNT" ]; then echo "AVISO: el disco sigue montado"; else echo "OK: el disco se expulsó"; fi
-          pkill -f "Comprobantes Cinema.app/Contents/MacOS" || true
-          sleep 3
-          screencapture -x capturas/8_dock_con_programa_cerrado.png || true
-          # 4) volver a abrir el instalador con la misma versión ya instalada: solo abre el programa
-          hdiutil attach "$DMG" -nobrowse
-          MNT=$(ls -d /Volumes/Comprobantes* | head -1)
-          open -W "$MNT/Instalar Comprobantes.app"
-          sleep 4
-          pgrep -f "Comprobantes Cinema.app/Contents/MacOS" && echo "OK: ya instalado → solo lo abrió"
-          pkill -f "Comprobantes Cinema.app/Contents/MacOS" || true
-          hdiutil detach "$MNT" -force || true
+          rm -rf "empaquetar/dist-mac"          # (si no, macOS la da por instalada)
+          bash empaquetar/mac/prueba_instalador.sh "$(ls salida/*.dmg | head -1)" "$PWD/capturas"
 
       - uses: actions/upload-artifact@v7
         if: always()

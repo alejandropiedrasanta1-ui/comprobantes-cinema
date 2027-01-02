@@ -1,8 +1,11 @@
-"""Genera MAPA_CODIGO.md: cada archivo del programa con su número de líneas, para qué sirve y en qué línea
-empieza cada clase y función. Sirve para ubicar código sin leer archivos completos (ahorra tokens).
+"""Ubica el código sin leer archivos completos (ahorra tokens). MAPA_CODIGO.md dice para qué es cada archivo y dónde empieza cada
+clase; lo de adentro se pregunta aquí:
 
-    python herramientas/mapa_codigo.py              escribe PROGRAMA/MAPA_CODIGO.md
-    python herramientas/mapa_codigo.py --revisar    no escribe; sale con 1 si el mapa está desactualizado
+    python herramientas/mapa_codigo.py ui_agenda.py             sus clases y funciones, con su línea
+    python herramientas/mapa_codigo.py ui_agenda.py Tira        los métodos de esa clase: línea, largo y para qué es
+    python herramientas/mapa_codigo.py --busca volver           dónde se define (en todo el programa)
+    python herramientas/mapa_codigo.py                          escribe MAPA_CODIGO.md
+    python herramientas/mapa_codigo.py --revisar                no escribe; sale con 1 si el mapa está desactualizado
 
 Lo corre solo el gancho de git (pre-commit) antes de cada commit.
 """
@@ -36,11 +39,39 @@ def _python(ruta, src):
     partes = []
     for n in arbol.body:
         if isinstance(n, ast.ClassDef):
-            metodos = [f"{m.name}:{m.lineno}" for m in n.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))]
-            partes.append(f"**{n.name}**:{n.lineno}" + (f" ({', '.join(metodos)})" if metodos else ""))
-        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            partes.append(f"{n.name}():{n.lineno}")
+            partes.append(f"{n.name}:{n.lineno}")
     return desc, partes
+
+
+def _defs(cuerpo, dentro=""):
+    """(nodo, nombre completo) de las clases, funciones y métodos."""
+    for n in cuerpo:
+        if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            yield n, dentro + n.name
+            if isinstance(n, ast.ClassDef):
+                yield from _defs(n.body, n.name + ".")
+
+
+def _renglon(n, nombre):
+    return f"{n.lineno:5} +{n.end_lineno - n.lineno + 1:<4} {nombre}" + (f"  — {d[:110]}" if (d := _primera_frase(ast.get_docstring(n))) else "")
+
+
+def consultar(archivo, clase=None):
+    ruta = RAIZ / archivo
+    if not ruta.is_file():
+        sys.exit(f"No está {archivo}")
+    cuerpo = ast.parse(ruta.read_text(encoding="utf-8")).body
+    for n, nombre in _defs(cuerpo):
+        if clase and (nombre == clase or nombre.startswith(clase + ".")) or not clase and "." not in nombre:
+            print(_renglon(n, nombre))
+
+
+def buscar(que):
+    for ruta in archivos():
+        if ruta.suffix == ".py":
+            for n, nombre in _defs(ast.parse(ruta.read_text(encoding="utf-8")).body):
+                if que.lower() in nombre.lower():
+                    print(f"{ruta.relative_to(RAIZ).as_posix()} {_renglon(n, nombre)}")
 
 
 def _comentario_inicial(lineas, marcas):
@@ -119,9 +150,8 @@ def archivos():
 def generar():
     out = ["# Mapa del código — Comprobantes · Cinema Productions",
            "",
-           "Generado por `herramientas/mapa_codigo.py` (se actualiza solo en cada commit). "
-           "Formato: `archivo` (líneas) — para qué sirve · **Clase**:línea (método:línea, …) · función():línea.",
-           "Abre solo el tramo que necesites: Read con offset/limit, o Grep. No leas archivos grandes completos.",
+           "Se actualiza solo en cada commit. `archivo` (líneas) — para qué sirve · Clase:línea.",
+           "Funciones y métodos: `python herramientas/mapa_codigo.py ARCHIVO [CLASE]` o `--busca NOMBRE`; después, Read solo de ese tramo.",
            ""]
     carpeta_actual = None
     for r in archivos():
@@ -136,8 +166,8 @@ def generar():
             continue
         n, desc, partes = describir(r)
         linea = f"- `{r.name}` ({n})" + (f" — {desc}" if desc else "")
-        if partes:
-            linea += " · " + " · ".join(partes)
+        if partes and r.suffix == ".py":     # (lo de los instaladores casi no se toca: con Grep)
+            linea += " · " + " ".join(partes)
         out.append(linea)
     binarios = {
         "PLANTILLAS": "la plantilla única COMPROBANTE.psd (la lista de servicios la dibuja lista.py en cada comprobante), sus medidas COMPROBANTE.json y la VISTA PREVIA.jpg; se rehacen con crear_plantillas.py",
@@ -150,6 +180,12 @@ def generar():
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    datos = [x for x in sys.argv[1:] if not x.startswith("--")]
+    if "--busca" in sys.argv and datos:
+        sys.exit(buscar(datos[0]))
+    if datos:
+        sys.exit(consultar(*datos[:2]))
     texto = generar()
     actual = SALIDA.read_text(encoding="utf-8") if SALIDA.exists() else ""
     if "--revisar" in sys.argv:

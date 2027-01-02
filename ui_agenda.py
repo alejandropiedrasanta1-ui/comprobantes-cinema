@@ -10,9 +10,10 @@ from types import SimpleNamespace
 
 from PySide6.QtCore import QEasingCurve, QEvent, QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontMetricsF, QLinearGradient, QPainter, QPixmap
-from PySide6.QtWidgets import QLineEdit, QToolTip, QWidget
+from PySide6.QtWidgets import QLineEdit, QWidget
 
 import estilo
+import globos
 import registro
 from dibujos import del_evento, dibujar, dibujar_suave, frena, marca, rodar, salta
 from frase import cuando
@@ -55,7 +56,7 @@ class _Buscar(QLineEdit):
         self.t, self._v = 0.0, 0.0
         self.setCursor(Qt.PointingHandCursor)
         self.textChanged.connect(self._abrir)
-        self.setToolTip(f"Nombre, teléfono, paquete o lugar ({CTRL}F)")
+        globos.ayuda(self, f"Nombre, teléfono, paquete o lugar ({CTRL}F)")
         self.setStyleSheet("QLineEdit{background:transparent;border:none;padding:0}")
         self.escalar(24)
 
@@ -149,7 +150,7 @@ class _Filtros(QWidget):
             w = m.horizontalAdvance(str(n)) + px * 2.9
             self._zonas[clave] = QRectF(x, 0, w, px * 2.1)
             x += w + px * 0.35
-        self.resize(math.ceil(x) + 2 if opciones else 1, math.ceil(px * 2.1))
+        self.resize(math.ceil(x - px * 0.35) if opciones else 1, math.ceil(px * 2.1))        # (termina donde terminan los días)
         self.update()
 
     def _en(self, pos):
@@ -166,7 +167,7 @@ class _Filtros(QWidget):
             return
         self._encima = k
         self.setCursor(Qt.PointingHandCursor if k else Qt.ArrowCursor)
-        self.setToolTip(next((texto for c, texto, _ in self.opciones if c == k), ""))
+        globos.ayuda(self, next((texto for c, texto, _ in self.opciones if c == k), ""))
         de = dict(self._v)
 
         def paso(t):
@@ -217,10 +218,11 @@ class _Nuevo(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.k, self.borrador, self._encima, self._abajo = 1.0, "", 0.0, False
+        self._sube = 1.0                     # al abrir el programa: 0 en el piso, 1 en su sitio (y entonces llega su +)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.TabFocus)
         self.setAccessibleName("Nuevo comprobante")
-        self.setToolTip(f"Nuevo comprobante ({CTRL}N)")
+        globos.ayuda(self, f"Nuevo comprobante ({CTRL}N)")
 
     def _paso(self, v):
         self._encima = v
@@ -229,6 +231,14 @@ class _Nuevo(QWidget):
     def gesto(self):
         if not self.underMouse():
             gesto(self, "_ani", self._paso, 760)
+
+    def entrar(self, espera):
+        """Se levanta del piso después de los días, y su + llega girando."""
+        def paso(v):
+            self._sube = max(0.0, v)
+            self.update()
+        self._sube = 0.0
+        estilo.animar(self, "_ani_sube", -espera / 900, 1.0, 900 + espera, paso, QEasingCurve.Linear)
 
     def enterEvent(self, e):
         estilo.animar(self, "_ani", self._encima, 1.0, 220, self._paso)
@@ -257,6 +267,11 @@ class _Nuevo(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         r, k = self.lugar(), self.k
+        if self._sube < 1:
+            if self._sube <= 0:
+                return
+            u = salta(self._sube / 0.72)
+            r.setTop(r.bottom() - r.height() * (u if u < 1 else 1 + (u - 1) * 0.2))
         if self._abajo:
             r.adjust(3, 5, -3, -5)
         p.setPen(Qt.NoPen)
@@ -288,6 +303,10 @@ class _Nuevo(QWidget):
             p.save()
             p.translate(c)
             p.rotate(90 * self._encima)
+            if self._sube < 1:
+                llega = max(0.001, salta((self._sube - 0.4) / 0.6))
+                p.rotate(-200 * (1 - llega))
+                p.scale(llega, llega)
             p.drawRoundedRect(QRectF(-lado / 2, -g / 2, lado, g), g / 2, g / 2)
             p.drawRoundedRect(QRectF(-g / 2, -lado / 2, g, lado), g / 2, g / 2)
             p.restore()
@@ -329,6 +348,7 @@ class Tira(QWidget):
         self.estira = Resorte(0.0, 170, 0.8)                     # cuánto se separan los días por la velocidad (-1 a 1)
         self.lupa = Resorte(0.0, 260, 0.8)   # la línea del tiempo crece bajo el mouse
         self._alza = {}                      # id → resorte: cuánto está levantado (el señalado)
+        self.golpe, self._golpeado = Resorte(0.0, 250, 0.34), None      # algo cayó en ese día: se hunde y empuja a los de al lado
         self.encima = self.foco = -1
         self._salto = 1.0                    # el dibujo del día señalado: 0 → 1 mientras salta
         self._entrada = None                 # 0 → … mientras los días se levantan uno tras otro (None: ya están)
@@ -338,7 +358,7 @@ class Tira(QWidget):
         self._late.setInterval(40)
         self._late.timeout.connect(self._latir)
         self._fase = 0.0
-        self._laminas, self._cartas = {}, {}
+        self._laminas, self._cartas, self._nombres = {}, {}, {}
         self._arrastre = None                # [x del mouse, x de la tira, velocidad, momento, ya se arrastra]
         self.sin_contenido = None            # id del día que la cortina está abriendo o cerrando
         self.barras = {}                     # id → proporción pagada que se ve ahora (se anima al cobrar)
@@ -432,7 +452,7 @@ class Tira(QWidget):
         if arrastra and time.monotonic() - self._arrastre[3] > 0.05:       # el mouse está quieto
             self._arrastre[2] = v = v * 0.7
         self.estira.meta = entre(v / (3600 * self.k), -1.0, 1.0) if abs(v) > 30 else 0.0
-        vivo |= self.estira.paso(dt) | self.lupa.paso(dt)
+        vivo |= self.estira.paso(dt) | self.lupa.paso(dt) | self.golpe.paso(dt)
         todo, suben = vivo or self._viaje or self._entrada is not None, list(self._alza)
         for c in suben:
             r = self._alza[c]
@@ -450,11 +470,17 @@ class Tira(QWidget):
         return vivo
 
     def _quieto(self):
-        for r in (self.rx, self.estira, self.lupa, *self._alza.values()):
+        for r in (self.rx, self.estira, self.lupa, self.golpe, *self._alza.values()):
             r.ya()
         self._alza = {c: r for c, r in self._alza.items() if r.meta}
         self.update()
         self.movida.emit()
+
+    def recibir(self, cliente_id):
+        """El comprobante cayó en ese día."""
+        self._golpeado = cliente_id
+        self.golpe.v = 21.0
+        self.motor.despertar()
 
     def alza(self, cliente_id):
         r = self._alza.get(cliente_id)
@@ -521,7 +547,7 @@ class Tira(QWidget):
         return min(range(n), key=lambda i: abs(self._punto(i) - x)) if n else -1
 
     def _senalar_linea(self, x):
-        if (x is None) != (self._en_linea is None):
+        if self.lupa.meta != float(x is not None):       # (_en_linea no sirve para saberlo: al salir se queda hasta que se encoge)
             self.lupa.meta = float(x is not None)
             self.motor.despertar()
         self._en_linea = x if x is not None else self._en_linea if self.lupa.x > 0.02 and estilo.ANIMAR else None
@@ -564,14 +590,14 @@ class Tira(QWidget):
             r.meta = float(c == meta)
         if meta is not None:
             self._alza.setdefault(meta, Resorte(0.0, 260, 0.58)).meta = 1.0
-            self.setToolTip(self._ayuda(self.clientes[i]))
+            globos.ayuda(self, self._ayuda(self.clientes[i]))
 
             def paso(t):
                 self._salto = t
                 self.update(self.rect_de(i).toAlignedRect())
             estilo.animar(self, "_ani_salto", 0.0, 1.0, 560, paso, QEasingCurve.Linear)
         else:
-            self.setToolTip("")
+            globos.ayuda(self, "")
         self.motor.despertar()
 
     @staticmethod
@@ -672,10 +698,11 @@ class Tira(QWidget):
             return
 
         def paso(v):
+            tocan = {cliente_id, *self._gestos}              # (el que iba a medio gesto también vuelve a su sitio)
             self._gestos = {cliente_id: v} if v > 0.001 else {}
-            i = self.indice(cliente_id)
-            if i >= 0:
-                self.update(self.rect_de(i).toAlignedRect())
+            for i in map(self.indice, tocan):
+                if i >= 0:
+                    self.update(self.rect_de(i).toAlignedRect())
         gesto(self, "_ani_gesto", paso, 1000)
 
     def showEvent(self, e):
@@ -761,6 +788,13 @@ class Tira(QWidget):
         if abs(e) > 0.004:                   # los de atrás se quedan un poquito
             lejos = max(0.0, r.left()) if e > 0 else max(0.0, self.width() - r.right())
             r.translate(e * 20 * self.k * lejos / max(1.0, self.ancho + self.sep), 0)
+        g = self.golpe.x
+        if abs(g) > 0.004:
+            d = i - self.indice(self._golpeado)
+            if d:                            # los de al lado se apartan, cada vez menos
+                r.translate((1 if d > 0 else -1) * g * 17 * self.k * 0.5 ** (abs(d) - 1), 0)
+            else:
+                r.translate(0, g * 11 * self.k)
         return r
 
     def donde_estan(self):
@@ -896,8 +930,8 @@ class Tira(QWidget):
         gran = 0 <= self.proximo < len(self.clientes) and self.clientes[self.proximo].id == c.id and w > self.ancho * 1.2
         px, alto = (56 * k, 66 * k) if gran else (42 * k, 52 * k)
         x, ancho = 34 * k, w - 64 * k
+        px, alto, renglones = self._renglones(c.festejado, px, alto, ancho, h - 432 * k)
         m = QFontMetricsF(estilo.letra(px, 600))
-        renglones = partir(c.festejado, m, ancho, 3 if h - 432 * k > 4 * alto else 2)
         y = h - 88 * k - m.descent() - len(renglones) * alto
         lado, usado = (84 if gran else 60) * k, QFontMetricsF(estilo.letra(50 * k)).horizontalAdvance(MESES[c.fecha_evento.month - 1])
         lejos = abs((c.fecha_evento - date.today()).days) > 330
@@ -916,6 +950,23 @@ class Tira(QWidget):
             barra=QRectF(x, h - 66 * k, w - 68 * k, 28 * k),
             dibujo=QRectF(w - 32 * k - lado, 30 * k, lado, lado) if cabe else None)
 
+    def _renglones(self, nombre, px, alto, ancho, libre):
+        """(letra, alto de cada renglón, renglones) del nombre. Si es largo, primero se achica un poco; cortarlo es lo último."""
+        clave = (nombre, round(px * 8), round(ancho * 2), round(libre * 2))
+        hecho = self._nombres.get(clave)
+        if hecho is None:
+            if len(self._nombres) > 300:
+                self._nombres.clear()
+            for f in (1.0, 0.92, 0.85, 0.78, 0.72, 0.66):
+                m, a = QFontMetricsF(estilo.letra(px * f, 600)), alto * f
+                caben = (4 if f < 1 and libre > 5 * a else 3) if libre > 4 * a else 2
+                r = partir(nombre, m, ancho, caben)
+                hecho = (px * f, a, r)
+                if " ".join(r) == " ".join(nombre.split()):
+                    break
+            self._nombres[clave] = hecho
+        return hecho
+
     def _fecha(self, p, c, hoy, n):
         """El mes, el número y cuánto falta."""
         k, blanco, d = n.k, QColor("white"), c.fecha_evento
@@ -930,7 +981,8 @@ class Tira(QWidget):
             p.drawText(QPointF(n.x + w + 4 * k, 28 * k + m.ascent()), str(d.year))
             p.setPen(blanco)
         p.setFont(estilo.letra(200 * k, 600, -0.045))
-        p.drawText(QPointF(n.x - 10 * k, 246 * k), str(d.day))
+        orilla = m.tightBoundingRect(MESES[d.month - 1]).left() - QFontMetricsF(p.font()).tightBoundingRect(str(d.day)).left()
+        p.drawText(QPointF(n.x + orilla, 246 * k), str(d.day))        # el número empieza donde empieza el mes
         p.setFont(estilo.chica(32 * k, 500))
         p.drawText(QPointF(n.x, 312 * k), cuando(d, hoy))
 
@@ -1190,11 +1242,18 @@ def actores(evento, de, a):
     salen = [barra]
     if de.marca is not None and a.marca is not None:
         salen.insert(0, Marca(del_evento(evento), de.marca, a.marca))
-    # el nombre: vuelan las palabras que están en el mismo renglón de los dos lados
+    # el nombre: vuelan las palabras que están en el mismo puesto del mismo renglón de los dos lados (las demás se enciman al cruzarse)
     guia, quedan = None, [list(de.palabras), list(a.palabras)]
-    alturas = [sorted({x[1].y() for x in lado}) for lado in quedan]
-    for x, y in zip(de.palabras, a.palabras):
-        if x[0] == y[0] and alturas[0].index(x[1].y()) == alturas[1].index(y[1].y()):
+
+    def puestos(lado):
+        renglon, i, alto, salida = -1, 0, None, []
+        for x in lado:
+            renglon, i = (renglon, i + 1) if x[1].y() == alto else (renglon + 1, 0)
+            alto = x[1].y()
+            salida.append((renglon, i))
+        return salida
+    for x, y, px, py in zip(de.palabras, a.palabras, puestos(de.palabras), puestos(a.palabras)):
+        if x[0] == y[0] and px == py:
             vuela = Palabra(x[0], x[1:], y[1:])
             guia = guia or vuela
             salen.append(vuela)
@@ -1207,7 +1266,7 @@ def actores(evento, de, a):
         salen.append(Junto(Figura("hecho", (de.hecho, estilo.MANGO if abre else "white"),
                                   (a.hecho, "white" if abre else estilo.MANGO)), barra, abre))
     if de.dibujo is not None and a.dibujo is not None:
-        salen.append(Figura(del_evento(evento), (de.dibujo, "white"), (a.dibujo, "white")))
+        salen.append(Figura(del_evento(evento), (de.dibujo, "white"), (a.dibujo, "white"), arco=0.9))
     return salen
 
 
@@ -1297,17 +1356,19 @@ class AgendaInterface(QWidget):
         k = self.k = escala(self)
         m = self.margen = max(26, round(64 * k * min(1.4, max(1.0, self.width() / self.height() / 1.7778))))
         W, H = self.width(), self.height()
-        arriba = 48 + round(214 * k)
+        aire = Tira.AIRE
+        arriba = estilo.cuadrar(self, 48 + 214 * k - aire) + aire
         abajo = H - max(20, round(44 * k))
+        m = self.margen = estilo.cuadrar(self, m)
         w_nuevo = round(entre(292 * k, 150, 330))
         self.nuevo.k = min(k, w_nuevo / 260)
-        aire = Tira.AIRE
-        self.nuevo.setGeometry(W - m - w_nuevo, arriba - aire, w_nuevo, abajo - arriba + aire)
+        x_nuevo = estilo.cuadrar(self, W - m - w_nuevo)
+        self.nuevo.setGeometry(x_nuevo, arriba - aire, W - m - x_nuevo, abajo - arriba + aire)
         self.tira.setGeometry(m, arriba - aire, W - 2 * m - w_nuevo - round(16 * k), abajo - arriba + aire)
         self.tira.medir(k)
         self.tira.con_linea = getattr(self, "_sin_buscar", 0) > self.tira.caben      # (al buscar, la línea del tiempo guarda su lugar)
         # (la columna mango mide lo mismo que los días aunque debajo de ellos vaya la barrita)
-        self.nuevo.resize(w_nuevo, round(self.tira._alto()))
+        self.nuevo.resize(self.nuevo.width(), round(self.tira._alto()))
         px = max(14, round(24 * k))
         self.buscar.escalar(px)
         ancho_b = round(entre(420 * k, 200, 460))
@@ -1340,7 +1401,7 @@ class AgendaInterface(QWidget):
 
     def event(self, e):
         if e.type() == QEvent.ToolTip and e.pos().y() < self.tira.y() and e.pos().x() < self._ancho_titulo:
-            QToolTip.showText(e.globalPos(), "Lo que te deben", self)
+            globos.mostrar(self, "Lo que te deben", e.globalPos())
             return True
         return super().event(e)
 
@@ -1353,7 +1414,7 @@ class AgendaInterface(QWidget):
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.TextAntialiasing)
-        p.fillRect(e.rect(), estilo.c("fondo"))
+        estilo.llenar(p, e.rect(), estilo.c("fondo"))
         k = getattr(self, "k", 1.0)
         if e.rect().top() < self.tira.y() + Tira.AIRE:         # (al deslizar los días, lo de arriba no se vuelve a pintar)
             self._pintar_arriba(p, k)
@@ -1377,7 +1438,7 @@ class AgendaInterface(QWidget):
         if r.right() + px * 0.2 + QFontMetricsF(estilo.letra(px, 600, -0.028)).horizontalAdvance(final) > self.buscar.x() - 6:
             p.setOpacity(1 - self.buscar.t)
         dibujar(p, "hecho" if nada and self._todos else "pago", r, estilo.c("texto"), 1.0, 0.0,
-                f=max(0.0, 1 - debe / todo) if todo else 0.0)
+                f=max(0.0, 1 - (self.total if self._llega_total else debe) / todo) * (debe / max(1.0, self.total) if self._llega_total else 1) if todo else 0.0)
         donde = QPointF(self.margen + lado + px * 0.2, base)
         if abs(debe - self.total) > 0.01:              # cambiando: las cifras ruedan
             rodar(p, donde, debe, px, estilo.c("texto"), self.devicePixelRatioF())
@@ -1433,8 +1494,9 @@ class AgendaInterface(QWidget):
         if self._clave_datos is None:
             self.refrescar()            # la primera vez, antes de pintarse
             if estilo.ANIMAR and self.tira.clientes:
-                self.tira._entrada = 0.0
+                self.tira._entrada, self._llega_total = 0.0, True
                 QTimer.singleShot(90, self.tira.entrar)
+                self.nuevo.entrar(90 + 70 * min(7, self.tira.caben + 1))
         else:                           # las demás, después: si nada cambió, ni se relee
             QTimer.singleShot(0, lambda: self.isVisible() and self.refrescar(forzar=self._sucio))
         if not hasattr(self, "_t_vigia"):
@@ -1489,6 +1551,8 @@ class AgendaInterface(QWidget):
             self._primera = False
             self._ir_a_hoy()
 
+    _llega_total = False                    # contando desde cero, al abrir el programa: el anillo se llena con la cuenta
+
     def _poner_total(self, total):
         self.total = total
         if not self.isVisible() or getattr(self, "_congelado", False):
@@ -1498,6 +1562,7 @@ class AgendaInterface(QWidget):
 
         def paso(v):
             self._total_visto = v
+            self._llega_total = self._llega_total and v != total
             self.update(0, 0, self.width(), self.tira.y())
         estilo.animar(self, "_ani_total", self._total_visto, total, 1050, paso, QEasingCurve.InOutCubic)
 
@@ -1615,6 +1680,7 @@ class AgendaInterface(QWidget):
         c = next((c for c in self._todos if c.id == cliente_id), None)
         if c is None or cliente_id not in self.tira.barras:
             return
+        self.tira.recibir(cliente_id)
         fin = min(1.0, c.pagado / c.total) if c.total else 1.0
         if fin >= 1 > self.tira.barras[cliente_id]:          # terminó de pagar: se llena, se traza su palomita y se celebra
             self.tira.palomas = {cliente_id: 0.0}
@@ -1637,6 +1703,7 @@ class AgendaInterface(QWidget):
             c = self.tira.clientes[i]
             self.fiesta.lanzar(QPointF(r.center().x(), r.top() + r.height() * 0.55), max(0.5, self.k),
                                ["white", estilo.MANGO, estilo.color_evento(c.evento), estilo.OTRO, estilo.XV])
+            self.tira.recibir(cliente_id)
 
     def enfocar_busqueda(self):
         self.buscar.setFocus()

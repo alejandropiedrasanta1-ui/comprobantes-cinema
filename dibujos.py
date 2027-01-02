@@ -828,13 +828,13 @@ class Dibujo(QWidget):
         else:
             self.update()
 
-    def saltar(self, ms=620, espera=0):
-        """espera: ms antes de empezar (para que varios salten uno tras otro)."""
+    def saltar(self, ms=620, espera=0, desde=0.0):
+        """espera: ms antes de empezar (para que varios salten uno tras otro). desde: por dónde va ya (si llegó volando)."""
         def paso(x):
-            self.t = max(0.0, x)
+            self.t = max(desde, x)
             self.update()
         if self.isVisible():
-            estilo.animar(self, "_ani_t", -espera / ms, 1.0, ms + espera, paso, QEasingCurve.Linear)
+            estilo.animar(self, "_ani_t", desde or -espera / ms, 1.0, round(ms * (1 - desde)) + (0 if desde else espera), paso, QEasingCurve.Linear)
         else:
             paso(1.0)
 
@@ -874,10 +874,14 @@ class Dibujo(QWidget):
         if si:
             self.saltar()
 
+    def cuadro(self):
+        """Dónde se dibuja, desde su esquina."""
+        lado = min(self.width(), self.height() * 0.92)
+        return QRectF(0, (self.height() - lado) / 2, lado, lado)
+
     def paintEvent(self, e):
         p = QPainter(self)
-        lado = min(self.width(), self.height() * 0.92)
-        r = QRectF(0, (self.height() - lado) / 2, lado, lado)
+        r = self.cuadro()
         dibujar_suave(p, self.nombre, r, self.tinta, self.aparece, self.t, self.v, fondo=self.color, **self.datos)
         p.end()
 

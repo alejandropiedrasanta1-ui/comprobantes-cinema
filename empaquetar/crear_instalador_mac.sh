@@ -3,7 +3,7 @@
 #   Uso: crear_instalador_mac.sh "<ruta a Comprobantes Cinema.app>" "<carpeta de salida>"
 # Resultado: "<salida>/Instalar Comprobantes Cinema (Mac <tipo>) <versión>.dmg". Al abrirlo se ve una ventana con
 # fondo «Doble clic para instalar» y la app «Instalar Comprobantes»; su doble clic abre la ventana NATIVA del
-# instalador (Swift, mac/instalador_mac.swift): copia a Aplicaciones, fija en el Dock, abre el programa, se cierra
+# instalador (Swift, mac/instalador_mac.swift): pregunta la carpeta, copia ahí, fija en el Dock, abre el programa, se cierra
 # y expulsa el disco. El programa viaja OCULTO en el disco junto al instalador («.Comprobantes Cinema.app»): el
 # instalador pesa poco y su ventana aparece al instante.
 # Necesita: Xcode o las Command Line Tools (swiftc) y dmgbuild (pip install dmgbuild; si falta se usa un .dmg simple).

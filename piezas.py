@@ -6,8 +6,11 @@ import time
 from PySide6.QtCore import QEasingCurve, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFontMetricsF, QPainter, QPainterPath, QPen, QRegion
 from PySide6.QtWidgets import QAbstractButton, QGraphicsOpacityEffect, QWidget
+from qframelesswindow.titlebar import MaximizeButton
+from qframelesswindow.titlebar.title_bar_buttons import TitleBarButtonState
 
 import estilo
+import globos
 from dibujos import asienta, dibujar
 from vuelo import Hoja, Mas, emparejar, entre_rect, pintar_agua
 
@@ -80,7 +83,7 @@ class Boton(QAbstractButton):
             self.update()
         if pasos != self._pasos:
             self._pasos = pasos
-            self.setToolTip(texto or "" if pasos else "")
+            globos.ayuda(self, texto or "" if pasos else "")
             if pasos:
                 estilo.animar(self, "_ani_pasos", self._lleno, pasos[0], 260, self._llenar)
             self.updateGeometry()
@@ -92,7 +95,7 @@ class Boton(QAbstractButton):
             self.setText(texto)
             self.setAccessibleName(texto)
             if self._redondo():
-                self.setToolTip(texto)
+                globos.ayuda(self, texto)
             self.updateGeometry()
             self._crecer()
 
@@ -356,19 +359,22 @@ class Boton(QAbstractButton):
 
 
 class Fiesta(QWidget):
-    """Al terminar un comprobante, saltan piezas de colores de detrás y caen (menos de dos segundos)."""
-    DURA = 1700
+    """Al terminar un comprobante: unos rayos salen de la orilla de la hoja y saltan papelitos que el aire frena, voltea y mece
+    hasta que caen."""
+    DURA, CUANTOS, RAYOS = 2500, 48, 18
 
     def __init__(self, parent):
         super().__init__(parent)
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self.s, self.centro, self.k, self.colores = 0.0, QPointF(), 1.0, []
+        self.s, self.centro, self.k, self.colores, self.orilla = 0.0, QPointF(), 1.0, [], QRectF()
         self.hide()
 
-    def lanzar(self, centro, k, colores):
+    def lanzar(self, centro, k, colores, orilla=None):
+        """orilla: el rectángulo del que salen los rayos."""
         if not estilo.ANIMAR:
             return
-        self.centro, self.k, self.colores = centro, k, [QColor(c) for c in colores]
+        self.centro, self.k, self.colores = centro, k, [(QColor(c), QColor(c).darker(122)) for c in colores]
+        self.orilla = QRectF(orilla) if orilla is not None else QRectF()
         self.setGeometry(self.parentWidget().rect())
         self.show()
         self.raise_()
@@ -381,19 +387,40 @@ class Fiesta(QWidget):
 
     def _piezas(self):
         """(número, x, y, lado) de las que se ven en este momento."""
-        s, k = self.s, self.k
-        for i in range(30):
-            v, a = (430 + (i * i * 61 + i * 173) % 980) * k, math.radians(-90 + (i * i * 29 + i * 71) % 150 - 75)
-            y = self.centro.y() + math.sin(a) * v * s + 1050 * k * s * s
-            lado = (24 + (i % 3) * 7) * k * entre(s * 9, 0.0, 1.0)
-            if y <= self.height() + lado * 2:
-                yield i, self.centro.x() + math.cos(a) * v * s, y, lado
+        k = self.k
+        for i in range(self.CUANTOS):
+            s = self.s - (i % 3) * 0.05                       # salen en tres golpes
+            if s <= 0:
+                continue
+            v, a = (1150 + (i * i * 61 + i * 173) % 2250) * k, math.radians(-90 + (i * i * 29 + i * 71) % 176 - 88)
+            f = (1 - math.exp(-3.4 * s)) / 3.4                # (el aire las frena: suben de golpe y bajan flotando)
+            y = self.centro.y() + math.sin(a) * v * f + (560 + (i * 37) % 260) * k * (s - f)
+            x = self.centro.x() + math.cos(a) * v * f + math.sin(s * (2.6 + i % 4 * 0.7) + i) * 26 * k * min(1.0, s * 1.4)
+            lado = (25 + (i * 7) % 5 * 5) * k * entre(s * 9, 0.0, 1.0) * entre((self.DURA / 1000 - self.s) * 3, 0.0, 1.0)
+            if y <= self.height() + lado * 2 and lado > 0.5:
+                yield i, x, y, lado
+
+    def _rayos(self):
+        """(número, de dónde, a dónde, grueso): cortos, alrededor de la orilla, en el primer medio segundo."""
+        r, k = self.orilla, self.k
+        t = self.s / 0.52
+        if r.isNull() or not 0 < t < 1:
+            return
+        sale, largo = 1 - (1 - t) ** 3, math.sin(math.pi * t ** 0.7) * 62 * k
+        for i in range(self.RAYOS):
+            a = 2 * math.pi * (i + 0.5) / self.RAYOS
+            co, se = math.cos(a), math.sin(a)
+            d = min(r.width() / 2 / max(1e-6, abs(co)), r.height() / 2 / max(1e-6, abs(se))) + (16 + 84 * sale) * k
+            de = r.center() + QPointF(co * d, se * d)
+            yield i, de, de + QPointF(co * largo, se * largo) * (1.0 if i % 2 else 0.6), (7 if i % 2 else 5) * k
 
     def _zona(self):
         zona = QRegion()
         for _, x, y, lado in self._piezas():
             m = lado * 0.95 + 3
             zona += QRect(int(x - m), int(y - m), int(2 * m) + 2, int(2 * m) + 2)
+        for _, a, b, g in self._rayos():
+            zona += QRectF(a, b).normalized().adjusted(-g - 2, -g - 2, g + 2, g + 2).toAlignedRect()
         return zona
 
     def paintEvent(self, e):
@@ -401,11 +428,17 @@ class Fiesta(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         p.setPen(Qt.NoPen)
         s = self.s
+        for i, a, b, g in self._rayos():
+            p.setPen(QPen(self.colores[1 if i % 2 else 0][0], g, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(a, b)
+        p.setPen(Qt.NoPen)
         for i, x, y, lado in self._piezas():
             p.save()
             p.translate(x, y)
-            p.rotate((i * 31 + (1 if i % 2 else -1) * 260 * s) % 360)
-            p.setBrush(self.colores[i % len(self.colores)])
+            p.rotate((i * 31 + (1 if i % 2 else -1) * 190 * s) % 360)
+            vuelta = math.cos(s * (5 + i % 5 * 1.3) + i)       # se voltean en el aire: por detrás son más oscuras
+            p.scale(1, max(0.12, abs(vuelta)))
+            p.setBrush(self.colores[i % len(self.colores)][vuelta < 0])
             if i % 4 == 0:
                 p.drawEllipse(QPointF(0, 0), lado * 0.5, lado * 0.5)
             elif i % 4 == 1:
@@ -550,7 +583,7 @@ class Telon(QWidget):
         if u <= 0:
             return estilo.calcar(p, 0, 0, self.encima)
         w, h, fondo = self.width(), self.height(), estilo.c("fondo")
-        p.fillRect(self.rect(), fondo)
+        estilo.llenar(p, self.rect(), fondo)
         sale, llega = entre(1 - u / 0.24, 0.0, 1.0), entre((u - 0.3) / 0.36, 0.0, 1.0)
         llega = 1 - (1 - llega) ** 3
         for foto, visto, sube, arriba, abajo in ((self.encima, sale, -18 * (1 - sale), self.arriba[0], self.abajo[0]),
@@ -632,7 +665,7 @@ class Telon(QWidget):
             return p.end()
         if self.lado:                                         # pasar
             # lo de antes se va de lado y, ya sin él, llega lo nuevo (nunca se ven encimadas)
-            p.fillRect(self.rect(), estilo.c("fondo"))
+            estilo.llenar(p, self.rect(), estilo.c("fondo"))
             d, corte = min(110.0, w * 0.06) * self.lado, 0.36
             if u < corte:
                 p.setOpacity(1 - u / corte)
@@ -690,13 +723,73 @@ class Telon(QWidget):
             self._sale(p)
             p.restore()
         for actor in self.actores:
-            if isinstance(actor, (Hoja, Mas)):
+            if getattr(actor, "con_tiempo", False):
                 if abre:                                      # (la hoja llega dentro de su página, no por encima de la agenda)
                     p.setClipRect(r)
                 actor.pintar(p, u, self.tiempo)
                 p.setClipping(False)
             else:
                 actor.pintar(p, u)
+        p.end()
+
+
+class BotonVentana(MaximizeButton):
+    """Minimizar («min»), agrandar («max») o cerrar («x»): a la altura del menú y con su misma pastilla, que se enciende al
+    señalarlo. Ocupa todo el alto de la barra: en la esquina se atina sin apuntar."""
+
+    def __init__(self, cual, nombre, parent=None):
+        super().__init__(parent)
+        self.cual, self.tinta, self._v = cual, QColor(estilo.TINTA), 0.0
+        self.setFixedSize(46, 48)
+        self.setFocusPolicy(Qt.NoFocus)           # (no le quita el cursor a lo que se está escribiendo)
+        self.setAccessibleName(nombre)
+
+    def setNormalColor(self, color):
+        self.tinta = QColor(color)
+        self.update()
+
+    def setState(self, state):
+        self._state = state
+
+        def paso(v):
+            self._v = v
+            self.update()
+        estilo.animar(self, "_ani", self._v, float(state != TitleBarButtonState.NORMAL), 160, paso)
+        self.update()
+
+    def mouseReleaseEvent(self, e):
+        sigue = self.cual != "min" and self.rect().contains(e.position().toPoint())
+        self.setState(TitleBarButtonState.HOVER if sigue else TitleBarButtonState.NORMAL)
+        super().mouseReleaseEvent(e)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        v, abajo, cierra = self._v, self.isPressed(), self.cual == "x"
+        r = QRectF(3, 6, 40, 36)
+        if v > 0:
+            p.setPen(Qt.NoPen)
+            p.setBrush(estilo.alfa(estilo.ROJO, round(255 * v)) if cierra else estilo.alfa(self.tinta, round((56 if abajo else 30) * v)))
+            p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
+        p.translate(r.center())
+        if abajo:
+            p.scale(0.86, 0.86)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(estilo.mezclar(self.tinta, "white", v if cierra else 0), 1.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        if self.cual == "min":
+            p.drawLine(QPointF(-5, 0), QPointF(5, 0))
+        elif cierra:
+            p.drawLine(QPointF(-4.5, -4.5), QPointF(4.5, 4.5))
+            p.drawLine(QPointF(-4.5, 4.5), QPointF(4.5, -4.5))
+        elif not self._isMax:
+            p.drawRoundedRect(QRectF(-5, -5, 10, 10), 2.5, 2.5)
+        else:                                     # ya está grande: dos hojas
+            p.drawRoundedRect(QRectF(-5.5, -2.5, 8, 8), 2, 2)
+            detras = QPainterPath(QPointF(-2.5, -5.5))
+            detras.lineTo(3.5, -5.5)
+            detras.quadTo(5.5, -5.5, 5.5, -3.5)
+            detras.lineTo(5.5, 2.5)
+            p.drawPath(detras)
         p.end()
 
 
@@ -778,7 +871,7 @@ class Menu(QWidget):
             return
         self._encima = k
         self.setCursor(Qt.PointingHandCursor if k else Qt.ArrowCursor)
-        self.setToolTip({**dict(self.OPCIONES), "volver": "Agenda"}.get(k, "") if k != self.actual or self.titulo is not None else "")
+        globos.ayuda(self, {**dict(self.OPCIONES), "volver": "Agenda"}.get(k, "") if k != self.actual or self.titulo is not None else "")
         de = dict(self._senal)
 
         def paso(t):

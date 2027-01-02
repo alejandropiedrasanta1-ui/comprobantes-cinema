@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QWidget
 
 import enviar
 import estilo
+import globos
 import motor
 import registro
 from dibujos import cae, del_evento, Dibujo, salta
@@ -280,7 +281,7 @@ class NuevoInterface(PaginaFrase):
         self._forma = None          # cómo está armada la frase (para no rehacerla en cada tecla)
 
         self.d_evento = Dibujo("boda", tocable=True)
-        self.d_evento.setToolTip("Boda o XV años")
+        globos.ayuda(self.d_evento, "Boda o XV años")
         self.d_dia, self.d_lugar, self.d_paquete = Dibujo("dia"), Dibujo("lugar"), Dibujo("paquete")
         self.d_pago, self.d_telefono, self.d_captura = Dibujo("pago"), Dibujo("telefono"), Dibujo("captura")
         self.festejado = Hueco("Nombre")
@@ -306,7 +307,7 @@ class NuevoInterface(PaginaFrase):
         self._t_cerrar.setInterval(650)
         self._t_cerrar.timeout.connect(self.cerrar_paquetes)
         self.b_extra = Boton("Extra", "suave", parent=self, dibujo="mas")
-        self.b_extra.setToolTip("Cabina 360, zancos, espejo mágico… solo para este cliente: suma a su total")
+        globos.ayuda(self.b_extra, "Cabina 360, zancos, espejo mágico… solo para este cliente: suma a su total")
         self.b_extra.setFocusPolicy(Qt.NoFocus)
         self.b_extra.clicked.connect(self._menu_extras)
         self.b_extra.hide()
@@ -349,7 +350,7 @@ class NuevoInterface(PaginaFrase):
             return
         self._forma = forma
         self.mas.setText(f"+{n}" if n else "")
-        self.mas.setToolTip("Extras")
+        globos.ayuda(self.mas, "Extras")
         self.frase.poner([
             [self.d_evento, " ", self.festejado], [self.d_dia, " ", self.fecha_evento], [self.d_lugar, " ", self.lugar],
             [self.d_paquete, " ", self.cual, *((" ", self.total) if self.paquete else ()), *((" ", self.mas) if n else ())],
@@ -661,12 +662,12 @@ class NuevoInterface(PaginaFrase):
         self.poner_evento(next(iter(self.cfg["eventos"])))
         self._cambio()
 
-    def al_abrir(self):
-        """La página ya se ve: a escribir."""
+    def al_abrir(self, volo=None):
+        """La página ya se ve: a escribir. volo: el dibujo que llegó volando."""
         if self.vista.pix is None:
             self.vista.dibujar()
         if self.estado == "frase":
-            self.entrar()
+            self.entrar(volo=volo)
             f = self._faltantes()
             (f[0][0] if f and f[0][0] is not self.cual else self.festejado).setFocus()
 

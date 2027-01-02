@@ -26,6 +26,17 @@ def _fusionar(base, extra):
     return base
 
 
+# servicios que cambiaron de nombre: los paquetes ya guardados con el de antes toman el nuevo
+RENOMBRADOS = {("Pirotecnia fría", "(2 máquinas - 15 segundos)"): "(Detonadores vals - pastel)"}
+
+
+def _renombrar(cfg):
+    for paquete in cfg["paquetes"].values():
+        for item in paquete.get("incluye", []):
+            item[1] = RENOMBRADOS.get(tuple(item[:2]), item[1])
+    return cfg
+
+
 def cargar_config():
     """Configuración incluida + preferencias del usuario (carpeta de salida, precios, apariencia)."""
     with open(rutas.recurso("config_default.json"), encoding="utf-8") as f:
@@ -40,7 +51,7 @@ def cargar_config():
             pass
     if cfg.get("carpeta_salida") in (None, "", "auto"):
         cfg["carpeta_salida"] = str(rutas.SALIDA_POR_DEFECTO)
-    return cfg
+    return _renombrar(cfg)
 
 
 def guardar_preferencia(clave, valor):

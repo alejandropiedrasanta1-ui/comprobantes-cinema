@@ -73,7 +73,7 @@
     {"clave": "backdrop", "titulo": "Diseño a elección", "icono": "backdrop",
      "opciones": [["2 horas", 700], ["4 horas", 1500], ["Todo el evento", 2000]]},
     {"clave": "pirotecnia", "titulo": "Pirotecnia fría", "icono": "chispa",
-     "opciones": [["2 máquinas - 15 segundos", 600], ["4 máquinas - 30 segundos", 900]]},
+     "opciones": [["Detonadores vals - pastel", 600], ["4 máquinas - 30 segundos", 900]]},
     {"clave": "cabezones", "titulo": "Show de cabezones", "icono": "cabezones",
      "opciones": [["1 hora", 1600], ["2 horas", 2400], ["3 horas", 3700]]}
   ],

@@ -7,9 +7,8 @@ from functools import lru_cache
 from pathlib import Path
 
 
-from PySide6.QtCore import QEasingCurve, QPointF, QRectF, Qt, QVariantAnimation, Signal
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetricsF, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import QFrame, QWidget
+from PySide6.QtCore import QEasingCurve, QPointF, QRectF, Qt, QVariantAnimation
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetricsF, QImage, QPainter, QPen, QPixmap
 from qfluentwidgets import FluentIcon as FIF, isDarkTheme
 
 import rutas
@@ -22,7 +21,6 @@ TINTA = "#1B2140"            # texto y títulos
 ACENTO = BODA
 ROJO = "#D3262B"             # solo errores y borrar
 VERDE = "#12A05C"
-RADIO = 22
 
 _OSCURO = dict(fondo="#12162C", panel="#12162C", sup="#1C2242", sup2="#232A50", sup3="#2D3663",
                borde=(255, 255, 255, 22), borde2=(255, 255, 255, 54), texto="#FFFFFF", texto2="#BCC3E0",
@@ -93,13 +91,6 @@ def alfa(color, a):
     col = QColor(color)
     col.setAlpha(a)
     return col
-
-
-def tinta(color):
-    """Color de un texto de estado (verde, ámbar, azul…): en el tema claro, más oscuro para que se lea
-    (contraste ≥ 4.5:1 sobre blanco); en el oscuro, más claro."""
-    col = QColor(color)
-    return col.lighter(150) if isDarkTheme() else col.darker(135)
 
 
 def mezclar(a, b, t):
@@ -174,16 +165,43 @@ def animar(dueno, nombre, inicio, fin, ms, al_cambiar, curva=QEasingCurve.OutCub
     ani.setCurrentTime(0)
     ani.blockSignals(False)
     ani.al_cambiar, ani.al_terminar = al_cambiar, al_terminar
+    al_cambiar(float(inicio))       # desde ya: si esperaba a su primer cuadro, un instante se veía todo como al final (un parpadeo)
     ani.start()
     return ani
 
 
-def salto(t):
-    """Pequeño «pop»: 0 → sube a ~1.08 → 1 (para marcar un cambio de estado)."""
-    return 1 + 0.08 * math.sin(math.pi * max(0.0, min(1.0, t)))
-
-
 # ================= Copiar lo ya dibujado =================
+def sombra(p, r, radio, ancho, baja=0.0, fuerza=46):
+    """Una sombra que se va perdiendo alrededor de r (por anillos: no hace falta desenfocar nada)."""
+    n, r = max(3, round(ancho / 2)), r.translated(0, baja)
+    g = ancho / n
+    p.save()
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(0, 0, 0, round(fuerza)))
+    p.drawRoundedRect(r, radio, radio)
+    p.setBrush(Qt.NoBrush)
+    for i in range(n):
+        d = g * (i + 0.5)
+        p.setPen(QPen(QColor(0, 0, 0, round(fuerza * (1 - (i + 0.5) / n) ** 2)), g))
+        p.drawRoundedRect(r.adjusted(-d, -d, d, d), radio + d, radio + d)
+    p.restore()
+
+
+def llenar(p, r, color):
+    """Un fondo hasta la orilla. Con Windows al 125 o 150 % la ventana puede terminar a medio punto: ese último punto quedaba mitad y
+    mitad con lo que hubiera antes (una línea gris al cerrar un panel)."""
+    suave = p.testRenderHint(QPainter.Antialiasing)
+    p.setRenderHint(QPainter.Antialiasing, False)
+    p.fillRect(QRectF(r).adjusted(-1, -1, 1, 1), color)
+    p.setRenderHint(QPainter.Antialiasing, suave)
+
+
+def cuadrar(w, v):
+    """La medida entera más cercana a v que cae justo sobre un punto de la pantalla (al 150 %, las pares): ahí las orillas salen nítidas."""
+    d, v = w.devicePixelRatioF(), round(v)
+    return next((v + i for i in (0, 1, -1, 2, -2) if abs((v + i) * d - round((v + i) * d)) < 0.001), v)
+
+
 def calcar(p, x, y, pm):
     """Pone una imagen ya dibujada justo sobre los píxeles de la pantalla. Con Windows al 125 o 150 %, drawPixmap() la vuelve a
     escalar aunque ya venga del tamaño exacto: tarda el doble (siete veces más si va medio transparente) y a veces repite o se
@@ -263,116 +281,3 @@ def pixmap_icono(nombre, color, tam=20, dpr=2.0):
     pm.setDevicePixelRatio(dpr)
     _cache_iconos[clave] = pm
     return pm
-
-
-def icono(nombre, color=None, tam=20):
-    """QIcon de línea para botones (color por defecto: el del texto del tema)."""
-    return QIcon(pixmap_icono(nombre, color or c("texto"), tam))
-
-
-# ================= Superficies =================
-class Tarjeta(QFrame):
-    """Superficie redondeada con borde fino. Opcional: franja de color arriba (acento), anillo de
-    selección, y clic (cursor de mano + señal clicked). Al pasar el mouse se ilumina y el anillo
-    de selección aparece con un fundido suave (animados)."""
-    clicked = Signal()
-
-    def __init__(self, parent=None, acento=None, clicable=False, nivel=1, radio=RADIO):
-        super().__init__(parent)
-        self.acento = QColor(acento) if acento else None
-        self.seleccionada = False
-        self.resaltada = False      # p. ej. el paquete más vendido: borde del color de acento
-        self.clicable = clicable
-        self.nivel = nivel          # 1 = superficie, 2 = un poco más clara
-        self.radio = radio
-        self._encima = False
-        self._t_encima = 0.0        # 0 → 1 al pasar el mouse
-        self._t_sel = 0.0           # 0 → 1 al quedar elegida
-        self._t_res = 0.0           # 0 → 1 al resaltarse
-        self.setAttribute(Qt.WA_StyledBackground, False)
-        if clicable:
-            self.setCursor(Qt.PointingHandCursor)
-
-    def _poner_t(self, campo, v):
-        setattr(self, campo, v)
-        self.update()
-
-    def marcar(self, si):
-        if si == self.seleccionada and self._t_sel in (0.0, 1.0):
-            return
-        self.seleccionada = si
-        animar(self, "_ani_sel", self._t_sel, 1.0 if si else 0.0, 260 if si else 180,
-               lambda v: self._poner_t("_t_sel", v))
-
-    def resaltar(self, si):
-        if si == self.resaltada:
-            return
-        self.resaltada = si
-        animar(self, "_ani_res", self._t_res, 1.0 if si else 0.0, 240, lambda v: self._poner_t("_t_res", v))
-
-    def enterEvent(self, e):
-        self._encima = True
-        if self.clicable:
-            animar(self, "_ani_encima", self._t_encima, 1.0, 140, lambda v: self._poner_t("_t_encima", v))
-        super().enterEvent(e)
-
-    def leaveEvent(self, e):
-        self._encima = False
-        if self.clicable:
-            animar(self, "_ani_encima", self._t_encima, 0.0, 220, lambda v: self._poner_t("_t_encima", v))
-        super().leaveEvent(e)
-
-    def mouseReleaseEvent(self, e):
-        super().mouseReleaseEvent(e)
-        if self.clicable and e.button() == Qt.LeftButton and self.rect().contains(e.position().toPoint()):
-            self.clicked.emit()
-
-    def paintEvent(self, e):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        base = c("sup2" if self.nivel == 2 else "sup")
-        claro = c("sup3" if self.nivel == 2 else "sup2")
-        # (si se fijó .resaltada directamente, sin animar, se dibuja tal cual)
-        t_res = self._t_res if hasattr(self, "_ani_res") else (1.0 if self.resaltada else 0.0)
-        fondo = mezclar(base, claro, self._t_encima * (1 - self._t_sel))
-        if self._t_sel > 0:
-            p.setPen(Qt.NoPen)
-            for i, a in enumerate((10, 6, 3)):          # brillo suave alrededor
-                p.setBrush(alfa(ACENTO, int(a * self._t_sel)))
-                p.drawRoundedRect(r.adjusted(-2 - 2 * i, -2 - 2 * i, 2 + 2 * i, 2 + 2 * i),
-                                  self.radio + 2 + 2 * i, self.radio + 2 + 2 * i)
-        p.setPen(QPen(mezclar(c("borde"), c("borde2"), self._t_encima), 1))
-        p.setBrush(fondo)
-        p.drawRoundedRect(r, self.radio, self.radio)
-        if self.acento:
-            camino = QPainterPath()
-            camino.addRoundedRect(r, self.radio, self.radio)
-            p.setClipPath(camino)
-            p.setPen(Qt.NoPen)
-            p.setBrush(self.acento)
-            p.drawRect(QRectF(r.left(), r.top(), r.width(), 3))
-            p.setClipping(False)
-        anillo = max(self._t_sel, t_res)
-        if anillo > 0:
-            color = QColor(ACENTO) if self._t_sel >= t_res else alfa(self.acento or QColor(ACENTO), 150)
-            p.setPen(QPen(alfa(color, int(color.alpha() * anillo)), 1.6))
-            p.setBrush(Qt.NoBrush)
-            p.drawRoundedRect(r.adjusted(0.6, 0.6, -0.6, -0.6), self.radio, self.radio)
-        p.end()
-
-
-class Palomita(QWidget):
-    """Marca de «incluido», dibujada (no el signo ✓: Segoe UI no lo trae; ver app.configurar_letra)."""
-
-    def __init__(self, color=VERDE, parent=None):
-        super().__init__(parent)
-        self.color = color
-        self.setFixedSize(12, 18)
-
-    def paintEvent(self, e):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        p.setPen(QPen(QColor(self.color), 1.9, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        p.drawPolyline([QPointF(1.5, 9.6), QPointF(4.7, 12.8), QPointF(10.5, 5.6)])
-        p.end()

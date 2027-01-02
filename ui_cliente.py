@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QWidget
 
 import enviar
 import estilo
+import globos
 import motor
 import puente_reservas
 import registro
@@ -171,7 +172,7 @@ class ClienteInterface(PaginaFrase):
         self.b_borrar.clicked.connect(self.eliminar)
         # borrar se confirma ahí mismo: el bote se vuelve un botón rojo y una × (si no se toca, se arrepiente solo)
         self.b_si = Boton("¿Borrar?", "peligro", parent=self, dibujo="basura")
-        self.b_si.setToolTip("Borra al cliente y sus pagos. Los comprobantes (JPG) se quedan")
+        globos.ayuda(self.b_si, "Borra al cliente y sus pagos. Los comprobantes (JPG) se quedan")
         self.b_si.clicked.connect(self._borrar)
         self.b_no = Boton("No", "suave", parent=self, dibujo="x")
         self.b_no.clicked.connect(lambda: self._confirmar(False))
@@ -293,7 +294,7 @@ class ClienteInterface(PaginaFrase):
         ancho = self.r_texto.width()
         alto = self.pagos.medir(px, ancho)
         y = self.y_botones - alto - 40 * self.k
-        self.pagos.setGeometry(round(self.x0), round(y), round(ancho), round(alto) + 1)
+        self.pagos.setGeometry(round(self.x0) + 2, round(y), round(ancho), round(alto) + 1)
         # la frase es corta: con la letra un poco más grande, y las pastillas debajo
         r = self.r_texto
         self.r_texto = QRectF(r.x(), r.y() + 20 * self.k, r.width(), y - r.y() - 46 * self.k)

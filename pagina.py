@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 import enviar
 import estilo
+import globos
 from dibujos import cae, dibujar, frena, marca, mini, salta
 from frase import Frase, HuecoFecha
 from piezas import Boton, Fiesta, entre, fundir
@@ -44,7 +45,7 @@ class _Listo(QWidget):
         self.falta, self.parte, self.hoja = falta, parte, hoja
         self.espera, self.m = espera, 0.0
         self.quedo("puesto")
-        self.setToolTip("" if espera else "Ya está copiado")
+        globos.ayuda(self, "" if espera else "Ya está copiado")
         self.update()
 
     def quedo(self, como):
@@ -53,7 +54,7 @@ class _Listo(QWidget):
             return
         self.como = como
         self._reloj.start() if como == "abriendo" and estilo.ANIMAR and self.isVisible() else self._reloj.stop()
-        self.setToolTip("Falta pegar la imagen en el chat" if como == "falta" else "")
+        globos.ayuda(self, "Falta pegar la imagen en el chat" if como == "falta" else "")
 
         def paso(v):
             self._sello = v
@@ -266,6 +267,52 @@ class _Visor(QWidget):
         p.end()
 
 
+class _Pista(QWidget):
+    """Una pista corta junto a los botones: lo que va entre corchetes se dibuja como una tecla («[Ctrl] [V]»). Es una pieza y no
+    algo pintado en la página para que viaje con los botones (pintada, al moverse ellos quedaba partida)."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.texto, self.px, self._piezas, self._a = "", 12.0, [], 1.0
+        self.hide()
+
+    def poner(self, texto, px):
+        if (texto, px) == (self.texto, self.px):
+            return
+        if texto and texto != self.texto:
+            def paso(v):
+                self._a = v
+                self.update()
+            estilo.animar(self, "_ani", 0.0, 1.0, 220 if self.parentWidget().isVisible() else 0, paso)
+        self.texto, self.px, self._piezas = texto, px, []
+        m, x = QFontMetricsF(estilo.chica(px, 500)), 1.0
+        for t in re.findall(r"\[[^\]]+\]|[^\[\]]+", texto):
+            tecla = t.startswith("[")
+            t = t[1:-1] if tecla else t.strip()
+            if t:
+                w = max(m.horizontalAdvance(t) + px * 0.9, px * 1.75) if tecla else m.horizontalAdvance(t)
+                self._piezas.append((tecla, t, x, w))
+                x += w + px * 0.38
+        self.resize(math.ceil(x + 1), math.ceil(px * 1.76) + 2)
+        self.update()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
+        p.setOpacity(self._a)
+        p.setFont(estilo.chica(self.px, 500))
+        for tecla, t, x, w in self._piezas:
+            c = QRectF(x, 1, w, self.height() - 2)
+            if tecla:
+                p.setPen(QPen(QColor(255, 255, 255, 120), 1.5))
+                p.setBrush(QColor(255, 255, 255, 26))
+                p.drawRoundedRect(c, self.px * 0.42, self.px * 0.42)
+            p.setPen(QColor(255, 255, 255, 215))
+            p.drawText(c, Qt.AlignCenter if tecla else Qt.AlignLeft | Qt.AlignVCenter, t)
+        p.end()
+
+
 class PaginaFrase(QWidget):
     volver = Signal()
     titulo_cambiado = Signal()
@@ -307,7 +354,8 @@ class PaginaFrase(QWidget):
         self.vida = Vida(self, self._quienes)
         self.secundarios = []            # los botones suaves que se ven ahora
         self._corre, self._corrido, self._quieta = {}, 0.0, False      # los botones que van deslizándose a su nuevo lugar
-        self.ayuda = ""
+        self.ayuda, self.pista = "", _Pista(self)
+        self.pista.lower()
         QApplication.instance().focusChanged.connect(self._foco)
 
     # ---------- color ----------
@@ -321,7 +369,7 @@ class PaginaFrase(QWidget):
         en cada cuadro se volvía a dibujar."""
         dpr, (donde, tenue) = self.devicePixelRatioF(), self.marca_fondo()
         if self.sin_marca or self._marca_t < 1:
-            p.fillRect(zona, QColor(self.color))
+            estilo.llenar(p, zona, QColor(self.color))
             if not self.sin_marca and self._marca_t > 0:
                 p.setRenderHint(QPainter.Antialiasing)
                 marca(p, self.que_celebra(), donde.translated(0, 120 * self.k * (1 - self._marca_t)), tenue * self._marca_t)
@@ -336,7 +384,7 @@ class PaginaFrase(QWidget):
             marca(q, self.que_celebra(), donde, tenue)
             q.end()
             self._fondo, self._fondo_clave = pm, clave
-        estilo.calcar_trozo(p, QRectF(zona), self._fondo)
+        estilo.calcar_trozo(p, QRectF(zona).adjusted(-1, -1, 1, 1), self._fondo)
 
     _fondo = _fondo_clave = None
 
@@ -347,11 +395,6 @@ class PaginaFrase(QWidget):
     def paintEvent(self, e):
         p = QPainter(self)
         self._pintar_fondo(p, e.rect())
-        if self.ayuda and self.estado == "frase" and not (self.angosta and self.viendo):
-            izq = max([b.geometry().right() for b in [self.boton, self.b_ver, self.b_cal, *self.secundarios]
-                       if b.isVisibleTo(self)] or [0])         # (también cuando se le toma foto ya escondida, al volver a la agenda)
-            r = QRectF(izq + 26 * self.k, self.boton.y(), self._fin_texto() - izq - 26 * self.k, self.boton.height())
-            self._pintar_ayuda(p, r)
         p.end()
 
     def que_celebra(self):
@@ -377,34 +420,19 @@ class PaginaFrase(QWidget):
                  for x in linea if hasattr(x, "gesto")]
         return filas + ([self.frase.gesto] if self.frase._barras else []) + boton
 
-    def _pintar_ayuda(self, p, r):
-        """Una pista corta: lo que va entre corchetes se dibuja como una tecla («[Ctrl] [V]»). Si no cabe, no se pone."""
-        px = max(12, 21 * self.k)
-        p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
-        p.setFont(estilo.chica(px, 500))
-        m, piezas, x = QFontMetricsF(p.font()), [], 0.0
-        for t in re.findall(r"\[[^\]]+\]|[^\[\]]+", self.ayuda):
-            tecla = t.startswith("[")
-            t = t[1:-1] if tecla else t.strip()
-            if t:
-                w = max(m.horizontalAdvance(t) + px * 0.9, px * 1.75) if tecla else m.horizontalAdvance(t)
-                piezas.append((tecla, t, x, w))
-                x += w + px * 0.38
-        if x > r.width() + 2:
-            return
-        for tecla, t, x, w in piezas:
-            c = QRectF(r.left() + x, r.center().y() - px * 0.88, w, px * 1.76)
-            if tecla:
-                p.setPen(QPen(QColor(255, 255, 255, 120), 1.5))
-                p.setBrush(QColor(255, 255, 255, 26))
-                p.drawRoundedRect(c, px * 0.42, px * 0.42)
-            p.setPen(QColor(255, 255, 255, 215))
-            p.drawText(c, Qt.AlignCenter if tecla else Qt.AlignLeft | Qt.AlignVCenter, t)
+    def _poner_pista(self):
+        """Después del último botón, a su altura. Si no cabe, no se pone."""
+        s, b = self.pista, self.boton
+        s.poner(self.ayuda, max(12, 21 * self.k))
+        izq = max([x.geometry().right() for x in [b, self.b_ver, self.b_cal, *self.secundarios]
+                   if x.isVisibleTo(self)] or [0]) + 26 * self.k      # (también cuando se le toma foto ya escondida, al volver a la agenda)
+        s.move(round(izq), round(b.y() + (b.height() - s.height()) / 2))
+        s.setVisible(bool(self.ayuda) and self.estado == "frase" and not (self.angosta and self.viendo) and izq + s.width() <= self._fin_texto() + 4)
 
     def poner_ayuda(self, texto):
         if texto != self.ayuda:
             self.ayuda = texto
-            self.update()
+            self._poner_pista()
 
     # ---------- medidas ----------
     def _fin_texto(self):
@@ -510,6 +538,7 @@ class PaginaFrase(QWidget):
             b.move(round(x + self._corre.get(b, 0) * self._corrido),
                    round(self.y_botones + (self.boton.height() - b.height()) / 2 + baja))
             x += b.width() + 14 * self.k
+        self._poner_pista()
 
     def _deslizar(self, antes):
         """Los que ya estaban se corren a su nuevo lugar y los nuevos se asoman uno tras otro. antes: {botón: su x}."""
@@ -540,9 +569,10 @@ class PaginaFrase(QWidget):
         """El botón de donde nace ese (o None: aparece en su sitio)."""
         return None
 
-    def entrar(self, desde=0):
-        """Al abrirse la página: los renglones (desde ese), sus dibujos y los botones van llegando uno tras otro."""
-        self.frase.entrar(desde)
+    def entrar(self, desde=0, volo=None):
+        """Al abrirse la página: los renglones (desde ese), sus dibujos y los botones van llegando uno tras otro. volo: el dibujo
+        que ya llegó volando."""
+        self.frase.entrar(desde, volo=volo)
         if not desde:                    # (si no, el dibujo del fondo ya llegó volando desde su día)
             def sube(v):
                 self._marca_t = v
@@ -591,8 +621,9 @@ class PaginaFrase(QWidget):
         self._visibles()
         if estado == "listo" and ms:
             self.vista.disparar()
-            r = self.vista.geometry() if self.vista.isVisible() else self.r_texto
-            self.fiesta.lanzar(QPointF(r.center()), max(0.55, self.k), ["white", estilo.MANGO, SUAVES[self.color], estilo.TINTA])
+            m = MARGEN_LIENZO
+            r = QRectF(self.vista.geometry()).adjusted(m, m, -m, -m) if self.vista.isVisible() else None
+            self.fiesta.lanzar((r or self.r_texto).center(), max(0.55, self.k), ["white", estilo.MANGO, SUAVES[self.color], estilo.TINTA], r)
 
     # ---------- foco y ayuda ----------
     def _foco(self, antes, ahora):

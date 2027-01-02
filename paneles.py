@@ -15,6 +15,7 @@ from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QWidget
 
 import estilo
+import globos
 from dibujos import dibujar, salta
 from vuelo import entre_rect
 
@@ -126,7 +127,7 @@ class Panel(QWidget):
             return
         self._encima = k
         self.setCursor(Qt.PointingHandCursor if k is not None else Qt.ArrowCursor)
-        self.setToolTip(self.ayuda(k) if k is not None else "")
+        globos.ayuda(self, self.ayuda(k) if k is not None else "")
         de = dict(self._v)
 
         def paso(t):
@@ -162,16 +163,15 @@ class Panel(QWidget):
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
-        p.drawPixmap(0, 0, self.fondo)
-        p.fillRect(self.rect(), QColor(10, 14, 34, round(120 * self.t)))
+        estilo.calcar(p, 0, 0, self.fondo)
+        estilo.llenar(p, self.rect(), QColor(10, 14, 34, round(120 * self.t)))
         u = salta(self.t) if not self._cerrando else self.t
         r = entre_rect(self.desde, self.caja, u)
         radio = 17 + (30 * self.f - 17) * _lim(u)
         camino = QPainterPath()
         camino.addRoundedRect(r, radio, radio)
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(0, 0, 0, round(50 * self.t)))
-        p.drawRoundedRect(r.translated(0, 7), radio, radio)
+        estilo.sombra(p, r, radio, 30 * self.f, 9 * self.f, 52 * self.t)
         p.setBrush(QColor(estilo.TINTA))
         p.drawPath(camino)
         if self.t > 0.2:
@@ -317,7 +317,7 @@ class Calendario(Panel):
 
     def _cuerpo(self, p, x, y, mes, meses):
         f, hoy = self.f, date.today()
-        w, h = 54 * f, 50 * f
+        w = 54 * f
         if meses:
             for i in range(12):
                 m = mes.replace(month=i + 1)
@@ -337,7 +337,9 @@ class Calendario(Panel):
             p.drawText(QRectF(x + i * w, y + 80 * f, w, 28 * f), Qt.AlignCenter, letra)
         primero = mes - timedelta(days=mes.weekday())
         dias = calendar.monthrange(mes.year, mes.month)[1] + mes.weekday()
-        for i in range(-(-dias // 7) * 7):
+        semanas = -(-dias // 7)
+        h = 300 * f / semanas                   # (las semanas de ese mes se reparten el alto: nunca sobra un hueco abajo)
+        for i in range(semanas * 7):
             d = primero + timedelta(days=i)
             if d.month != mes.month:
                 continue
@@ -355,11 +357,11 @@ class Calendario(Panel):
                 p.drawEllipse(c, radio - 1, radio - 1)
             p.setFont(estilo.letra(max(8, 21 * f * max(0.3, k)), 600 if si or d == hoy else 500, 0))
             p.setPen(QColor(estilo.TINTA) if si else QColor(255, 255, 255, 255 if d >= hoy else 130))
-            p.drawText(QRectF(c.x() - w / 2, c.y() - h / 2 - (3 * f if d in self.ocupados else 0), w, h), Qt.AlignCenter, str(d.day))
+            p.drawText(QRectF(c.x() - w / 2, c.y() - h / 2, w, h), Qt.AlignCenter, str(d.day))
             if d in self.ocupados:                  # ese día ya hay evento
                 p.setPen(Qt.NoPen)
                 p.setBrush(estilo.mezclar(self.ocupados[d], "white", 0.0 if si else 0.3))
-                p.drawEllipse(QPointF(c.x(), c.y() + 13.5 * f), 3.4 * f * k, 3.4 * f * k)
+                p.drawEllipse(QPointF(c.x(), c.y() + 15 * f), 3 * f * k, 3 * f * k)
             self.zonas.append((QRectF(c.x() - w / 2, c.y() - h / 2, w, h), d))
 
 
